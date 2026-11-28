@@ -317,6 +317,103 @@ public class ModInstallServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdateModAsync_RequiredVersionMismatch_KeepsCurrentInstall()
+    {
+        var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var tempStoragePath = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var tempSourceDir = Path.Combine(Path.GetTempPath(), "Source_" + Guid.NewGuid());
+        var liveDir = Path.Combine(tempGamePath, "Mods", "TestMod");
+
+        Directory.CreateDirectory(liveDir);
+        File.WriteAllText(Path.Combine(liveDir, "Info.json"),
+            """{"Id": "TestMod", "DisplayName": "Test Mod", "Version": "1.0.0"}""");
+        File.WriteAllText(Path.Combine(liveDir, "TestMod.dll"), "old-dll");
+
+        // The feed promised 2.1.0, but the zip it points to is 1.5.0
+        Directory.CreateDirectory(tempSourceDir);
+        File.WriteAllText(Path.Combine(tempSourceDir, "Info.json"),
+            """{"Id": "TestMod", "DisplayName": "Test Mod", "Version": "1.5.0"}""");
+        File.WriteAllText(Path.Combine(tempSourceDir, "TestMod.dll"), "new-dll");
+        var zipBytes = CreateZipFromDirectory(tempSourceDir);
+
+        var modInfo = new ModInfo
+        {
+            Id = "TestMod",
+            Version = "1.0.0",
+            IsActive = true,
+            FolderPath = liveDir,
+            State = ModState.Active
+        };
+        var update = new ModUpdateInfo
+        {
+            ModId = "TestMod",
+            CurrentVersion = "1.0.0",
+            LatestVersion = "2.1.0",
+            DownloadUrl = "https://example.invalid/TestMod.zip"
+        };
+
+        var service = new ModInstallService(
+            _versionCache,
+            _settingsService,
+            new StubHttpClientFactory(new StubHttpMessageHandler(zipBytes)),
+            NullLogger<ModInstallService>.Instance);
+
+        try
+        {
+            var ok = await service.UpdateModAsync(modInfo, update, tempGamePath, tempStoragePath,
+                requiredVersion: "2.1.0");
+
+            Assert.False(ok);
+            Assert.Equal("old-dll", File.ReadAllText(Path.Combine(liveDir, "TestMod.dll")));
+            Assert.Contains("1.0.0", File.ReadAllText(Path.Combine(liveDir, "Info.json")));
+            Assert.False(Directory.Exists(liveDir + ".update_staging"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
+            if (Directory.Exists(tempStoragePath)) Directory.Delete(tempStoragePath, true);
+            if (Directory.Exists(tempSourceDir)) Directory.Delete(tempSourceDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("2.1.0", true)]
+    [InlineData("1.0.0", false)]
+    public async Task DownloadAndInstallFromUrlAsync_InstallsOnlyRequiredVersion(string zipVersion, bool expectInstall)
+    {
+        var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var tempStoragePath = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var tempSourceDir = Path.Combine(Path.GetTempPath(), "Source_" + Guid.NewGuid());
+
+        Directory.CreateDirectory(tempSourceDir);
+        File.WriteAllText(Path.Combine(tempSourceDir, "Info.json"),
+            $$"""{"Id": "TestMod", "DisplayName": "Test Mod", "Version": "{{zipVersion}}"}""");
+        var zipBytes = CreateZipFromDirectory(tempSourceDir);
+
+        var service = new ModInstallService(
+            _versionCache,
+            _settingsService,
+            new StubHttpClientFactory(new StubHttpMessageHandler(zipBytes)),
+            NullLogger<ModInstallService>.Instance);
+
+        try
+        {
+            var installed = await service.DownloadAndInstallFromUrlAsync(
+                "https://example.invalid/TestMod.zip", tempGamePath, tempStoragePath,
+                expectedModId: "TestMod", requiredVersion: "2.1.0");
+
+            Assert.Equal(expectInstall, installed.Count == 1);
+            Assert.Equal(expectInstall, Directory.Exists(Path.Combine(tempGamePath, "Mods.inactive", "TestMod")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
+            if (Directory.Exists(tempStoragePath)) Directory.Delete(tempStoragePath, true);
+            if (Directory.Exists(tempSourceDir)) Directory.Delete(tempSourceDir, true);
+        }
+    }
+
+    [Fact]
     public async Task InstallFromArchiveAsync_PreservesModGeneratedFilesOnReinstall()
     {
         var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());

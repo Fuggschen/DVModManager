@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using DVModManager.Helpers;
 using DVModManager.Models;
 using Microsoft.Extensions.Logging;
 
@@ -161,7 +162,8 @@ public class ProfileService : IProfileService
             else if (!entry.IsActive && current.IsActive)
                 toDeactivate.Add(entry.ModId);
 
-            if (!string.IsNullOrEmpty(entry.Version) && entry.Version != current.Version)
+            // Same rule as the install check, so "v1.4.0" vs "1.4.0" can't loop re-downloads
+            if (!string.IsNullOrEmpty(entry.Version) && !VersionMatcher.Matches(entry.Version, current.Version))
             {
                 // If a repository URL is available, prefer re-downloading the correct version
                 // over a local rollback (which may not have the right version cached)

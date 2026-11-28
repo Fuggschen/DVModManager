@@ -124,6 +124,30 @@ public class ProfileServiceTests
     }
 
     [Fact]
+    public void ComputeDiff_TreatsVPrefixAndCaseAsSameVersion()
+    {
+        var profile = new ModProfile
+        {
+            Name = "TargetProfile",
+            Mods =
+            [
+                new ProfileModEntry { ModId = "PrefixedMod", IsActive = true, Version = "v1.4.0", RepositoryUrl = "https://example.com/repo" },
+                new ProfileModEntry { ModId = "BetaMod", IsActive = true, Version = "0.93.0-BETA.4", RepositoryUrl = "https://example.com/repo" }
+            ]
+        };
+        var currentMods = new List<ModInfo>
+        {
+            new() { Id = "PrefixedMod", IsActive = true, Version = "1.4.0" },
+            new() { Id = "BetaMod", IsActive = true, Version = "0.93.0-beta.4" }
+        };
+
+        var diff = _service.ComputeDiff(profile, currentMods);
+
+        Assert.Empty(diff.ToRedownload);
+        Assert.Empty(diff.ToRollback);
+    }
+
+    [Fact]
     public void BuildImportPreview_ClassifiesInstallStatusAndDownloadLinks()
     {
         var currentMods = new List<ModInfo>

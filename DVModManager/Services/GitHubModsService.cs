@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DVModManager.Helpers;
 using DVModManager.Models;
 using Microsoft.Extensions.Logging;
 using Octokit;
@@ -151,6 +152,129 @@ public class GitHubModsService : IGitHubModsService
             return null;
         }
     }
+
+    public async Task<ModUpdateInfo?> ResolveVersionAsync(
+        string repositoryUrl, string modId, string version, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(repositoryUrl) || string.IsNullOrWhiteSpace(version)) return null;
+
+        return repositoryUrl.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            ? await ResolveVersionViaJsonAsync(repositoryUrl, modId, version, ct)
+            : await ResolveVersionViaReleasesAsync(repositoryUrl, modId, version);
+    }
+
+    /// <summary>
+    /// Scans every entry of a UMM releases JSON for the requested version. Never falls back
+    /// to another entry: a missing version must surface as a failure, not as a different install.
+    /// </summary>
+    private async Task<ModUpdateInfo?> ResolveVersionViaJsonAsync(
+        string repositoryUrl, string modId, string version, CancellationToken ct)
+    {
+        try
+        {
+            var http = _httpFactory.CreateClient("github");
+            var json = await http.GetStringAsync(repositoryUrl, ct);
+            using var doc = JsonDocument.Parse(json);
+
+            if (doc.RootElement.TryGetProperty("Releases", out var releases) &&
+                releases.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var r in releases.EnumerateArray())
+                {
+                    if (r.TryGetProperty("Id", out var idProp) &&
+                        !string.Equals(idProp.GetString(), modId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!r.TryGetProperty("Version", out var rv) || !VersionMatcher.Matches(rv.GetString(), version))
+                        continue;
+
+                    if (r.TryGetProperty("DownloadUrl", out var du) && du.GetString() is { Length: > 0 } url)
+                        return BuildResolved(modId, version, url, repositoryUrl);
+                }
+            }
+
+            _logger.LogWarning("Version {Version} of {Id} not listed in {Url}", version, modId, repositoryUrl);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Error fetching releases JSON for {Id} from {Url}", modId, repositoryUrl);
+            return null;
+        }
+    }
+
+    private async Task<ModUpdateInfo?> ResolveVersionViaReleasesAsync(
+        string repositoryUrl, string modId, string version)
+    {
+        var (owner, repo) = ParseGitHubUrl(repositoryUrl);
+        if (owner == null || repo == null) return null;
+
+        try
+        {
+            var release = await FindReleaseByVersionAsync(owner, repo, version);
+            if (release == null)
+            {
+                _logger.LogWarning("No GitHub release for {Id} v{Version} in {Owner}/{Repo}",
+                    modId, version, owner, repo);
+                return null;
+            }
+
+            var asset = release.Assets
+                .OrderByDescending(a => a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                .FirstOrDefault();
+            if (asset == null)
+            {
+                _logger.LogWarning("GitHub release {Tag} of {Owner}/{Repo} has no assets", release.TagName, owner, repo);
+                return null;
+            }
+
+            var resolved = BuildResolved(modId, version, asset.BrowserDownloadUrl, release.HtmlUrl);
+            resolved.ReleasedAt = release.PublishedAt?.UtcDateTime;
+            resolved.ReleaseNotes = release.Body;
+            return resolved;
+        }
+        catch (RateLimitExceededException ex)
+        {
+            _logger.LogWarning("GitHub rate limit exceeded. Resets at {Reset}", ex.Reset);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error resolving GitHub release for {Id} v{Version}", modId, version);
+            return null;
+        }
+    }
+
+    private async Task<Release?> FindReleaseByVersionAsync(string owner, string repo, string version)
+    {
+        // Common tag spellings first: one request each instead of paging the whole list.
+        foreach (var tag in new[] { "v" + version, version })
+        {
+            try { return await GetClient().Repository.Release.Get(owner, repo, tag); }
+            catch (NotFoundException) { }
+        }
+
+        try
+        {
+            var all = await GetClient().Repository.Release.GetAll(owner, repo,
+                new ApiOptions { PageSize = 100, PageCount = 3 });
+            return all.FirstOrDefault(r => VersionMatcher.Matches(NormalizeVersion(r.TagName), version));
+        }
+        catch (NotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static ModUpdateInfo BuildResolved(string modId, string version, string downloadUrl, string? changelogUrl) => new()
+    {
+        ModId = modId,
+        CurrentVersion = "0.0.0",
+        LatestVersion = version,
+        Source = "github",
+        DownloadUrl = downloadUrl,
+        ChangelogUrl = changelogUrl
+    };
 
     public async Task<string> DownloadReleaseAssetAsync(
         string downloadUrl, string destinationPath,

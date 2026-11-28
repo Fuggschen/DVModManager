@@ -223,7 +223,7 @@ dialog.delete_profile_message,Delete profile ''{0}''?,Profil „{0}" löschen?,S
 dialog.import_profile,Import Profile,Profil importieren,Importer le profil,
 dialog.import_failed,Import Failed,Import fehlgeschlagen,Échec de l'importation,
 dialog.failed_downloads_title,Download Failed,Download fehlgeschlagen,Échec du téléchargement,
-dialog.failed_downloads_message,The following mods could not be downloaded from GitHub:,Die folgenden Mods konnten nicht von GitHub heruntergeladen werden:,Les mods suivants n'ont pas pu être téléchargés depuis GitHub :,
+dialog.failed_downloads_message,The following mods could not be downloaded in the version the profile requires:,Die folgenden Mods konnten nicht in der vom Profil verlangten Version heruntergeladen werden:,Les mods suivants n'ont pas pu être téléchargés dans la version requise par le profil :,
 dialog.failed_download_no_link,  • {0}  (no link available),  • {0}  (kein Link verfügbar),  • {0}  (aucun lien disponible),
 dialog.failed_download_open_hint,"Click ""Open on Nexus ({0})"" to open their pages in the browser.","Klicke auf ""Auf Nexus öffnen ({0})"" um die Seiten im Browser zu öffnen.","Cliquez sur ""Ouvrir sur Nexus ({0})"" pour ouvrir leurs pages dans le navigateur.",
 button.open_on_nexus,Open on Nexus,Auf Nexus öffnen,Ouvrir sur Nexus,

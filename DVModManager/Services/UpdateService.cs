@@ -42,4 +42,8 @@ public class UpdateService : IUpdateService
 
         return null;
     }
+
+    public Task<ModUpdateInfo?> ResolveVersionAsync(
+        string repositoryUrl, string modId, string version, CancellationToken ct = default) =>
+        _github.ResolveVersionAsync(repositoryUrl, modId, version, ct);
 }

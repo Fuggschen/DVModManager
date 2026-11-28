@@ -1495,18 +1495,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 foreach (var entry in githubEntries)
                 {
                     BusyMessage = _localization.GetString("busy.resolving_mod", entry.ModId);
-                    // Build a stub ModInfo so we can call CheckUpdateAsync which
-                    // calls the GitHub releases API to get the asset download URL.
-                    var stub = new ModInfo
-                    {
-                        Id = entry.ModId,
-                        Version = "0.0.0",
-                        Repository = entry.RepositoryUrl!
-                    };
                     try
                     {
                         using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                        var updateInfo = await _updateService.CheckUpdateAsync(stub, resolveCts.Token);
+                        var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
                         if (updateInfo?.DownloadUrl != null)
                         {
                             BusyMessage = _localization.GetString("busy.downloading_multiple", entry.ModId, downloaded + 1, githubEntries.Count);
@@ -1515,18 +1507,18 @@ public partial class MainWindowViewModel : ViewModelBase
                             using var downloadCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
                             var result = await _modInstall.DownloadAndInstallFromUrlAsync(
                                 updateInfo.DownloadUrl, _settings.Settings.GamePath, _settings.Settings.StoragePath,
-                                progress, downloadCts.Token);
+                                progress, entry.ModId, NullIfBlank(entry.Version), downloadCts.Token);
                             if (result.Count > 0) downloaded++;
-                            else failedEntries.Add((entry.ModId, entry.HomePageUrl));
+                            else failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                         }
                         else
                         {
-                            failedEntries.Add((entry.ModId, entry.HomePageUrl));
+                            failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                         }
                     }
                     catch (OperationCanceledException)
                     {
-                        failedEntries.Add((entry.ModId, entry.HomePageUrl));
+                        failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                     }
                 }
 
@@ -1620,13 +1612,6 @@ public partial class MainWindowViewModel : ViewModelBase
                     foreach (var entry in downloadEntries)
                     {
                         BusyMessage = _localization.GetString("busy.resolving_mod", entry.ModId) + $" ({reDone + 1}/{totalCount})";
-                        // Build a stub ModInfo so we can resolve the download URL via the update service
-                        var stub = new ModInfo
-                        {
-                            Id = entry.ModId,
-                            Version = "0.0.0",
-                            Repository = entry.RepositoryUrl!
-                        };
                         try
                         {
                             // Find the current mod to preserve its active/inactive state
@@ -1634,7 +1619,7 @@ public partial class MainWindowViewModel : ViewModelBase
                                 string.Equals(m.Id, entry.ModId, StringComparison.OrdinalIgnoreCase));
 
                             using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                            var updateInfo = await _updateService.CheckUpdateAsync(stub, resolveCts.Token);
+                            var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
                             if (updateInfo?.DownloadUrl != null && currentMod != null)
                             {
                                 BusyMessage = _localization.GetString("busy.downloading_mod", entry.ModId) + $" ({reDone + 1}/{totalCount})";
@@ -1644,22 +1629,22 @@ public partial class MainWindowViewModel : ViewModelBase
                                 // Use UpdateModAsync which properly: archives current version,
                                 // deletes old folder, downloads & installs new version preserving
                                 // the active/inactive state.
-                                updateInfo.LatestVersion = entry.Version;
                                 var ok = await _modInstall.UpdateModAsync(
                                     currentMod, updateInfo,
                                     _settings.Settings.GamePath, _settings.Settings.StoragePath,
-                                    progress, m => ConfirmExtraModsAsync(entry.ModId, m));
+                                    progress, m => ConfirmExtraModsAsync(entry.ModId, m),
+                                    requiredVersion: entry.Version);
                                 if (ok) reDone++;
-                                else reFailedEntries.Add((entry.ModId, entry.HomePageUrl));
+                                else reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                             }
                             else
                             {
-                                reFailedEntries.Add((entry.ModId, entry.HomePageUrl));
+                                reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                             }
                         }
                         catch (OperationCanceledException)
                         {
-                            reFailedEntries.Add((entry.ModId, entry.HomePageUrl));
+                            reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
                         }
                     }
                 }
@@ -1728,6 +1713,24 @@ public partial class MainWindowViewModel : ViewModelBase
         await RefreshModsAsync();
         StatusMessage = _localization.GetString("status.profile_applied", profileName);
     }
+
+    /// <summary>
+    /// Finds the download for the exact version a profile entry pins. Entries without a
+    /// version take the latest release, as before.
+    /// </summary>
+    private Task<ModUpdateInfo?> ResolveProfileEntryAsync(ProfileModEntry entry, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(entry.Version))
+            return _updateService.CheckUpdateAsync(
+                new ModInfo { Id = entry.ModId, Version = "0.0.0", Repository = entry.RepositoryUrl! }, ct);
+
+        return _updateService.ResolveVersionAsync(entry.RepositoryUrl!, entry.ModId, entry.Version, ct);
+    }
+
+    private static string FailedEntryLabel(ProfileModEntry entry) =>
+        string.IsNullOrWhiteSpace(entry.Version) ? entry.ModId : $"{entry.ModId} v{entry.Version}";
+
+    private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
     // ── Remove (for externally deleted mods) ─────────────────────────────────
 

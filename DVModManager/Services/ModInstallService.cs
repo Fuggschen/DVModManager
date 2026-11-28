@@ -134,10 +134,17 @@ public class ModInstallService : IModInstallService
 
     // ── Install: extract archive → Mods/ or Mods.inactive/ ───────────────────
 
-    public async Task<IReadOnlyList<ModInfo>> InstallFromArchiveAsync(
+    public Task<IReadOnlyList<ModInfo>> InstallFromArchiveAsync(
         string archivePath, string gamePath, string storagePath,
         bool activate = true, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmMultiple = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        InstallFromArchiveCoreAsync(archivePath, gamePath, storagePath, activate, confirmMultiple,
+            expectedModId: null, requiredVersion: null, ct);
+
+    private async Task<IReadOnlyList<ModInfo>> InstallFromArchiveCoreAsync(
+        string archivePath, string gamePath, string storagePath, bool activate,
+        Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmMultiple,
+        string? expectedModId, string? requiredVersion, CancellationToken ct)
     {
         // Extract to a temp dir first to discover the mod ids; always cleaned up in finally (C4)
         var tempDir = Path.Combine(Path.GetTempPath(), "dvmm_" + Guid.NewGuid());
@@ -151,6 +158,20 @@ public class ModInstallService : IModInstallService
             {
                 _logger.LogError("No installable Info.json found in archive {Archive}", archivePath);
                 return [];
+            }
+
+            if (requiredVersion != null)
+            {
+                var expected = staged.FirstOrDefault(m =>
+                    string.Equals(m.Info.Id, expectedModId, StringComparison.OrdinalIgnoreCase));
+                if (expected == null || !VersionMatcher.Matches(expected.Info.Version, requiredVersion))
+                {
+                    _logger.LogError(
+                        "Install of {Archive} aborted: requested {Id} v{Required}, archive contains {Found}",
+                        archivePath, expectedModId, requiredVersion,
+                        string.Join(", ", staged.Select(m => $"{m.Info.Id} v{m.Info.Version}")));
+                    return [];
+                }
             }
 
             if (staged.Count > 1 && confirmMultiple != null
@@ -554,7 +575,7 @@ public class ModInstallService : IModInstallService
     public async Task<bool> UpdateModAsync(
         ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath,
         IProgress<double>? progress = null, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods = null,
-        CancellationToken ct = default)
+        string? requiredVersion = null, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(update.DownloadUrl))
         {
@@ -640,6 +661,15 @@ public class ModInstallService : IModInstallService
                 TryDeleteDirectory(stagingDir);
                 return false;
             }
+            if (requiredVersion != null && !VersionMatcher.Matches(target.Info.Version, requiredVersion))
+            {
+                _logger.LogError(
+                    "Update aborted for {Id}: requested v{Required} but the downloaded zip contains v{Actual}",
+                    mod.Id, requiredVersion, target.Info.Version);
+                TryDeleteDirectory(stagingDir);
+                try { File.Delete(downloadPath); } catch { /* best-effort */ }
+                return false;
+            }
             var stagedRoot = target.Root;
             var extraMods  = stagedMods.Where(m => m != target).ToList();
 
@@ -722,7 +752,7 @@ public class ModInstallService : IModInstallService
             // 5. Clean up downloaded zip after successful install
             try { File.Delete(downloadPath); } catch { /* best-effort */ }
 
-            _logger.LogInformation("Updated {Id} to v{Version}", mod.Id, update.LatestVersion);
+            _logger.LogInformation("Updated {Id} to v{Version}", mod.Id, target.Info.Version);
             return true;
         }
         catch (Exception ex)
@@ -736,7 +766,8 @@ public class ModInstallService : IModInstallService
 
     public async Task<IReadOnlyList<ModInfo>> DownloadAndInstallFromUrlAsync(
         string downloadUrl, string gamePath, string storagePath,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, string? expectedModId = null, string? requiredVersion = null,
+        CancellationToken ct = default)
     {
         try
         {
@@ -765,7 +796,9 @@ public class ModInstallService : IModInstallService
                 }
             }
 
-            var result = await InstallFromArchiveAsync(downloadPath, gamePath, storagePath, activate: false, ct: ct);
+            var result = await InstallFromArchiveCoreAsync(
+                downloadPath, gamePath, storagePath, activate: false, confirmMultiple: null,
+                expectedModId, requiredVersion, ct);
 
             try { File.Delete(downloadPath); } catch { /* best-effort cleanup */ }
 
