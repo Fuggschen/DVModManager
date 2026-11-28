@@ -204,9 +204,20 @@ public partial class MainWindowViewModel : ViewModelBase
     partial void OnSelectedProfileNameChanged(string value)
     {
         // Auto-apply when user picks an existing saved profile from the dropdown
-        if (IsBusy || IsGameRunning) return;
-        if (ProfileNames.Contains(value) && value != _settings.Settings.ActiveProfileName)
-            _ = ApplyProfileAsync(value);
+        if (!ProfileNames.Contains(value) || value == _settings.Settings.ActiveProfileName) return;
+
+        if (IsBusy || IsGameRunning || _isApplyingProfile)
+        {
+            // Snap back so the dropdown never shows a profile that was not applied;
+            // re-picking it would otherwise be a no-op since the value didn't change.
+            StatusMessage = _localization.GetString(
+                IsGameRunning ? "status.game_running_locked" : "status.profile_switch_blocked");
+            var active = _settings.Settings.ActiveProfileName;
+            Dispatcher.UIThread.Post(() => SelectedProfileName = active);
+            return;
+        }
+
+        _ = ApplyProfileAsync(value);
     }
 
     private void ApplyFilters() => ApplyGroupedFilters(); // kept for call-sites not yet updated
@@ -1443,8 +1454,26 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusMessage = _localization.GetString("status.deactivated_simple", done, active.Count);
     }
 
+    private bool _isApplyingProfile;
+
     [RelayCommand(CanExecute = nameof(CanModify))]
     private async Task ApplyProfileAsync(string profileName)
+    {
+        // IsBusy drops between phases while dialogs are open, so it can't stop a second
+        // apply from starting and moving the same mod folders concurrently.
+        if (_isApplyingProfile) return;
+        _isApplyingProfile = true;
+        try
+        {
+            await ApplyProfileCoreAsync(profileName);
+        }
+        finally
+        {
+            _isApplyingProfile = false;
+        }
+    }
+
+    private async Task ApplyProfileCoreAsync(string profileName)
     {
         if (_settings.Settings.GamePath == null) return;
 
@@ -1460,6 +1489,13 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (!hasWork)
         {
+            // Record it anyway, or the dropdown would show a profile that isn't the active one
+            if (_settings.Settings.ActiveProfileName != profileName)
+            {
+                _settings.Settings.ActiveProfileName = profileName;
+                SelectedProfileName = profileName;
+                await _settings.SaveAsync();
+            }
             StatusMessage = _localization.GetString("status.profile_already_applied");
             return;
         }
@@ -1683,36 +1719,62 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        // Apply changes
-        foreach (var id in diff.ToDeactivate)
+        // Apply changes. Busy for the whole phase so watcher refreshes and other
+        // commands can't interleave with the folder moves.
+        var failures = new List<string>();
+        SetBusy(_localization.GetString("busy.applying_profile", profileName));
+        try
         {
-            var mod = allMods.FirstOrDefault(m => m.Id == id);
-            if (mod != null && mod.IsActive)
-                await _modInstall.DeactivateModAsync(mod, _settings.Settings.GamePath);
+            foreach (var id in diff.ToDeactivate)
+            {
+                var mod = FindModById(allMods, id);
+                if (mod == null || !mod.IsActive) continue;
+                if (!await _modInstall.DeactivateModAsync(mod, _settings.Settings.GamePath))
+                    failures.Add(_localization.GetString("dialog.profile_apply_failed_deactivate", id));
+            }
+
+            foreach (var (modId, _, toVersion) in diff.ToRollback)
+            {
+                if (!await _modInstall.RollbackToVersionAsync(
+                        modId, toVersion, _settings.Settings.GamePath, _settings.Settings.StoragePath))
+                    failures.Add(_localization.GetString("dialog.profile_apply_failed_rollback", modId, toVersion));
+            }
+
+            foreach (var id in diff.ToActivate)
+            {
+                var mod = FindModById(allMods, id);
+                if (mod?.IsActive == true) continue;
+                if (mod == null || !await _modInstall.ActivateModAsync(mod, _settings.Settings.GamePath))
+                    failures.Add(_localization.GetString("dialog.profile_apply_failed_activate", id));
+            }
+        }
+        finally
+        {
+            ClearBusy();
         }
 
-        foreach (var (modId, _, toVersion) in diff.ToRollback)
-        {
-            await _modInstall.RollbackToVersionAsync(
-                modId, toVersion, _settings.Settings.GamePath, _settings.Settings.StoragePath);
-        }
-
-        foreach (var id in diff.ToActivate)
-        {
-            var mod = allMods.FirstOrDefault(m => m.Id == id);
-            if (mod != null && !mod.IsActive)
-                await _modInstall.ActivateModAsync(mod, _settings.Settings.GamePath);
-        }
-
-        ClearBusy();
         // Set ActiveProfileName FIRST so OnSelectedProfileNameChanged sees
         // value == ActiveProfileName and does not re-enter ApplyProfileAsync.
         _settings.Settings.ActiveProfileName = profileName;
         SelectedProfileName = profileName;
         await _settings.SaveAsync();
         await RefreshModsAsync();
-        StatusMessage = _localization.GetString("status.profile_applied", profileName);
+
+        if (failures.Count == 0)
+        {
+            StatusMessage = _localization.GetString("status.profile_applied", profileName);
+            return;
+        }
+
+        StatusMessage = _localization.GetString("status.profile_applied_with_failures", profileName, failures.Count);
+        await _dialogService.ShowMessageAsync(
+            _localization.GetString("dialog.profile_apply_failed_title"),
+            _localization.GetString("dialog.profile_apply_failed_message") + "\n" + string.Join("\n", failures));
     }
+
+    // Case-insensitive like ProfileService.ComputeDiff, which produced the ids.
+    private static ModInfo? FindModById(IEnumerable<ModInfo> mods, string id) =>
+        mods.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Finds the download for the exact version a profile entry pins. Entries without a
