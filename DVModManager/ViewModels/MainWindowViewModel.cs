@@ -5,6 +5,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DVModManager.Helpers;
 using DVModManager.Models;
 using DVModManager.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -676,29 +677,8 @@ public partial class MainWindowViewModel : ViewModelBase
         // If a single JSON file was selected, treat as profile import
         if (paths.Count == 1 && Path.GetExtension(paths[0]).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            try
-            {
-                var profile = await _profileService.ImportProfileAsync(paths[0]);
-
-                // Preview before saving; flags missing mods with no download link.
-                var currentMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
-                var previewItems = _profileService.BuildImportPreview(profile, currentMods);
-                var imported = await _dialogService.ShowProfileImportPreviewAsync(
-                    _localization.GetString("import.preview.title"), profile, previewItems, showSecurityWarning: false);
-                if (imported == null) return;
-
-                var uniqueName = await _profileService.GetUniqueProfileNameAsync(
-                    imported.Name, _settings.Settings.ProfilesPath);
-                imported.Name = uniqueName;
-                await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
-                await RefreshProfileListAsync();
-                StatusMessage = _localization.GetString("status.modpack_imported", uniqueName);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Profile import from {Path} failed", paths[0]);
-                StatusMessage = _localization.GetString("status.modpack_import_failed");
-            }
+            var toActivate = await ImportProfileFileAsync(paths[0]);
+            if (toActivate != null) await ApplyProfileAsync(toActivate);
             return;
         }
 
@@ -726,12 +706,16 @@ public partial class MainWindowViewModel : ViewModelBase
 
             if (embeddedProfile != null)
             {
-                var currentMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
-                var previewItems = _profileService.BuildImportPreview(embeddedProfile, currentMods);
-                var imported = await _dialogService.ShowProfileImportPreviewAsync(
-                    _localization.GetString("import.modpack.title"), embeddedProfile, previewItems, showSecurityWarning: true);
-                if (imported == null) return;
+                if (!await _dialogService.ConfirmAsync(
+                        _localization.GetString("import.modpack.title"),
+                        _localization.GetString("import.modpack.security_warning")))
+                    return;
 
+                var imported = embeddedProfile;
+                var overwritesActive = await ResolveImportNameAsync(imported);
+                if (overwritesActive == null) return;
+
+                string? savedName = null;
                 SetBusy(_localization.GetString("import.modpack.title") + "…");
                 try
                 {
@@ -741,7 +725,7 @@ public partial class MainWindowViewModel : ViewModelBase
                         await Task.Run(() =>
                             System.IO.Compression.ZipFile.ExtractToDirectory(zipPaths[0], tempDir, overwriteFiles: true));
 
-                        // Honor the preview opt-out: install only the bundled mods the user kept.
+                        // Install only the bundled mods the profile lists.
                         var keptIds = imported.Mods
                             .Select(m => m.ModId)
                             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -760,13 +744,11 @@ public partial class MainWindowViewModel : ViewModelBase
                             }
                         }
 
-                        var uniqueName = await _profileService.GetUniqueProfileNameAsync(
-                            imported.Name, _settings.Settings.ProfilesPath);
-                        imported.Name = uniqueName;
                         await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
+                        savedName = imported.Name;
                         await RefreshModsAsync();
                         await RefreshProfileListAsync();
-                        StatusMessage = _localization.GetString("status.modpack_imported", uniqueName);
+                        StatusMessage = _localization.GetString("status.modpack_imported", savedName);
                     }
                     finally
                     {
@@ -781,6 +763,11 @@ public partial class MainWindowViewModel : ViewModelBase
                     StatusMessage = _localization.GetString("status.modpack_import_failed");
                 }
                 ClearBusy();
+
+                if (savedName == null) return;
+                if (overwritesActive.Value) await ForgetActiveProfileAsync();
+                if (await AskActivateImportedAsync(savedName))
+                    await ApplyProfileAsync(savedName);
                 return;
             }
         }
@@ -1408,6 +1395,12 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private async Task SaveCurrentProfileAsync()
     {
+        if (string.IsNullOrWhiteSpace(SelectedProfileName))
+        {
+            StatusMessage = _localization.GetString("status.profile_name_required");
+            return;
+        }
+
         var activeMods = ActiveMods.Select(v => v.ModInfo).ToList();
         var profile = new ModProfile
         {
@@ -1415,10 +1408,15 @@ public partial class MainWindowViewModel : ViewModelBase
             Mods = activeMods.Select(m => new ProfileModEntry
             {
                 ModId         = m.Id,
-                Version       = m.Version,
+                // A placeholder falls back to its id as name; that is not worth saving.
+                DisplayName   = string.IsNullOrWhiteSpace(m.DisplayName) || (m.IsPlaceholder && m.DisplayName == m.Id)
+                                    ? null : m.DisplayName,
+                // A placeholder without a pinned version shows "0.0.0", which must not become a pin.
+                Version       = m.IsPlaceholder && m.Version == "0.0.0" ? "" : m.Version,
                 IsActive      = true,
                 RepositoryUrl = string.IsNullOrEmpty(m.Repository) ? null : m.Repository,
-                HomePageUrl   = string.IsNullOrEmpty(m.HomePage)   ? null : m.HomePage
+                HomePageUrl   = string.IsNullOrEmpty(m.HomePage)   ? null : m.HomePage,
+                NexusModId    = m.NexusModId ?? NexusLinks.TryParseModId(m.HomePage)
             }).ToList()
         };
 
@@ -1467,6 +1465,25 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             await ApplyProfileCoreAsync(profileName);
         }
+        catch (Exception ex)
+        {
+            // The dropdown starts applies fire-and-forget, so nothing above would see this.
+            _logger.LogError(ex, "Applying profile {Name} failed", profileName);
+            ClearBusy();
+            SelectedProfileName = _settings.Settings.ActiveProfileName;
+            StatusMessage = _localization.GetString("status.profile_apply_error", profileName);
+            try
+            {
+                await RefreshModsAsync();
+            }
+            catch (Exception refreshEx)
+            {
+                _logger.LogWarning(refreshEx, "Refreshing mods after the failed apply failed");
+            }
+            await _dialogService.ShowMessageAsync(
+                _localization.GetString("dialog.profile_apply_error_title"),
+                _localization.GetString("dialog.profile_apply_error_message", profileName) + "\n\n" + ex.Message);
+        }
         finally
         {
             _isApplyingProfile = false;
@@ -1482,12 +1499,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
         var allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
         var diff = _profileService.ComputeDiff(profile, allMods);
+        var overview = _profileService.BuildApplyOverview(profile, diff, allMods);
 
-        bool hasWork = diff.ToActivate.Count > 0 || diff.ToDeactivate.Count > 0
-                    || diff.ToRollback.Count > 0 || diff.ToDownload.Count > 0
-                    || diff.ToRedownload.Count > 0;
-
-        if (!hasWork)
+        if (!overview.HasWork)
         {
             // Record it anyway, or the dropdown would show a profile that isn't the active one
             if (_settings.Settings.ActiveProfileName != profileName)
@@ -1496,247 +1510,129 @@ public partial class MainWindowViewModel : ViewModelBase
                 SelectedProfileName = profileName;
                 await _settings.SaveAsync();
             }
+            if (await SyncPlaceholdersAsync(profile)) await RefreshModsAsync();
             StatusMessage = _localization.GetString("status.profile_already_applied");
             return;
         }
 
-        // ── Handle missing mods that need downloading ─────────────────────────
-        if (diff.ToDownload.Count > 0)
+        var keepVersion = await _dialogService.ShowProfileApplyOverviewAsync(profileName, overview);
+        if (keepVersion == null)
         {
-            var githubEntries = diff.ToDownload.Where(e => !string.IsNullOrEmpty(e.RepositoryUrl)).ToList();
-            var nexusEntries  = diff.ToDownload.Where(e => string.IsNullOrEmpty(e.RepositoryUrl) && !string.IsNullOrEmpty(e.HomePageUrl)).ToList();
-
-            var lines = new List<string>();
-            if (githubEntries.Count > 0)
-            {
-                lines.Add(_localization.GetString("dialog.download_will_auto_github", githubEntries.Count));
-                lines.AddRange(githubEntries.Select(e => $"  • {e.ModId}"));
-            }
-            if (nexusEntries.Count > 0)
-            {
-                lines.Add(_localization.GetString("dialog.download_will_open_browser", nexusEntries.Count));
-                lines.AddRange(nexusEntries.Select(e => $"  • {e.ModId}"));
-            }
-
-            var confirmed = await _dialogService.ConfirmAsync(
-                _localization.GetString("dialog.download_missing_title"),
-                string.Join("\n", lines) + "\n\n" + _localization.GetString("dialog.download_proceed"));
-
-            if (confirmed)
-            {
-                int downloaded = 0;
-                var failedEntries = new List<(string ModId, string? HomePageUrl)>();
-                SetBusy(_localization.GetString("busy.downloading_multiple", "...", 0, githubEntries.Count));
-
-                foreach (var entry in githubEntries)
-                {
-                    BusyMessage = _localization.GetString("busy.resolving_mod", entry.ModId);
-                    try
-                    {
-                        using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                        var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
-                        if (updateInfo?.DownloadUrl != null)
-                        {
-                            BusyMessage = _localization.GetString("busy.downloading_multiple", entry.ModId, downloaded + 1, githubEntries.Count);
-                            var progress = new Progress<double>(p =>
-                                BusyMessage = _localization.GetString("busy.downloading_multiple", entry.ModId, downloaded + 1, githubEntries.Count) + $" {p:P0}");
-                            using var downloadCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-                            var result = await _modInstall.DownloadAndInstallFromUrlAsync(
-                                updateInfo.DownloadUrl, _settings.Settings.GamePath, _settings.Settings.StoragePath,
-                                progress, entry.ModId, NullIfBlank(entry.Version), downloadCts.Token);
-                            if (result.Count > 0) downloaded++;
-                            else failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                        }
-                        else
-                        {
-                            failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        failedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                    }
-                }
-
-                // Collect nexus-only entries into the failed list so they appear in the dialog
-                foreach (var entry in nexusEntries)
-                    failedEntries.Add((entry.ModId, entry.HomePageUrl));
-
-                // Refresh so newly installed mods appear in the diff for activation
-                await RefreshModsAsync();
-                allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
-                diff = _profileService.ComputeDiff(profile, allMods);
-
-                ClearBusy();
-                if (failedEntries.Count > 0)
-                {
-                    var openNexus = await _dialogService.ShowFailedDownloadsAsync(
-                        _localization.GetString("dialog.failed_downloads_title"), failedEntries);
-                    if (openNexus)
-                    {
-                        foreach (var (_, homePageUrl) in failedEntries.Where(f => !string.IsNullOrEmpty(f.HomePageUrl)))
-                            Helpers.PlatformHelper.Open(homePageUrl!);
-                    }
-                    StatusMessage = _localization.GetString("status.downloaded_n_failed", downloaded, failedEntries.Count);
-                }
-            }
-        }
-
-        // ── Handle mods that need re-downloading to the correct version ──────
-        if (diff.ToRedownload.Count > 0)
-        {
-            var reDownloadEntries = diff.ToRedownload
-                .Where(e => !string.IsNullOrEmpty(e.RepositoryUrl)).ToList();
-
-            // Separate entries: those with the target version already in the cache
-            // vs those that need downloading from the repository.
-            var cachedEntries = new List<ProfileModEntry>();
-            var downloadEntries = new List<ProfileModEntry>();
-            foreach (var entry in reDownloadEntries)
-            {
-                var cachedPath = await _versionCache.GetVersionArchivePathAsync(
-                    entry.ModId, entry.Version, _settings.Settings.StoragePath);
-                if (cachedPath != null)
-                    cachedEntries.Add(entry);
-                else
-                    downloadEntries.Add(entry);
-            }
-
-            var reLines = new List<string>();
-            if (cachedEntries.Count > 0)
-            {
-                reLines.Add(_localization.GetString("dialog.redownload_will_rollback", cachedEntries.Count));
-                reLines.AddRange(cachedEntries.Select(e => _localization.GetString("dialog.redownload_entry", e.ModId, e.Version)));
-            }
-            if (downloadEntries.Count > 0)
-            {
-                reLines.Add(_localization.GetString("dialog.redownload_will_download", downloadEntries.Count));
-                reLines.AddRange(downloadEntries.Select(e => _localization.GetString("dialog.redownload_entry", e.ModId, e.Version)));
-            }
-
-            var reConfirmed = await _dialogService.ConfirmAsync(
-                _localization.GetString("dialog.redownload_title"),
-                string.Join("\n", reLines) + "\n\n" + _localization.GetString("dialog.redownload_proceed"),
-                _localization.GetString("dialog.button.rollback_versions"),
-                _localization.GetString("dialog.button.keep_current"));
-
-            if (reConfirmed)
-            {
-                int reDone = 0;
-                var reFailedEntries = new List<(string ModId, string? HomePageUrl)>();
-                int totalCount = cachedEntries.Count + downloadEntries.Count;
-
-                // Phase 1: Rollback cached versions
-                if (cachedEntries.Count > 0)
-                {
-                    SetBusy(_localization.GetString("busy.rolling_back_cache", 0, cachedEntries.Count));
-                    foreach (var entry in cachedEntries)
-                    {
-                        BusyMessage = _localization.GetString("status.rolling_back", entry.ModId, entry.Version);
-                        var ok = await _modInstall.RollbackToVersionAsync(
-                            entry.ModId, entry.Version,
-                            _settings.Settings.GamePath, _settings.Settings.StoragePath);
-                        if (ok) reDone++;
-                        else reFailedEntries.Add((entry.ModId, entry.HomePageUrl));
-                    }
-                }
-
-                // Phase 2: Download and apply versions not in cache
-                if (downloadEntries.Count > 0)
-                {
-                    SetBusy(_localization.GetString("busy.downloading_correct", 0, downloadEntries.Count));
-                    foreach (var entry in downloadEntries)
-                    {
-                        BusyMessage = _localization.GetString("busy.resolving_mod", entry.ModId) + $" ({reDone + 1}/{totalCount})";
-                        try
-                        {
-                            // Find the current mod to preserve its active/inactive state
-                            var currentMod = allMods.FirstOrDefault(m =>
-                                string.Equals(m.Id, entry.ModId, StringComparison.OrdinalIgnoreCase));
-
-                            using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                            var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
-                            if (updateInfo?.DownloadUrl != null && currentMod != null)
-                            {
-                                BusyMessage = _localization.GetString("busy.downloading_mod", entry.ModId) + $" ({reDone + 1}/{totalCount})";
-                                var progress = new Progress<double>(p =>
-                                    BusyMessage = _localization.GetString("busy.download_progress", entry.ModId, p) + $" ({reDone + 1}/{totalCount})");
-
-                                // Use UpdateModAsync which properly: archives current version,
-                                // deletes old folder, downloads & installs new version preserving
-                                // the active/inactive state.
-                                var ok = await _modInstall.UpdateModAsync(
-                                    currentMod, updateInfo,
-                                    _settings.Settings.GamePath, _settings.Settings.StoragePath,
-                                    progress, m => ConfirmExtraModsAsync(entry.ModId, m),
-                                    requiredVersion: entry.Version);
-                                if (ok) reDone++;
-                                else reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                            }
-                            else
-                            {
-                                reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                            }
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            reFailedEntries.Add((FailedEntryLabel(entry), entry.HomePageUrl));
-                        }
-                    }
-                }
-
-                // Refresh so the applied correct versions appear in the diff
-                await RefreshModsAsync();
-                allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
-                diff = _profileService.ComputeDiff(profile, allMods);
-
-                ClearBusy();
-                if (reFailedEntries.Count > 0)
-                {
-                    var openNexus = await _dialogService.ShowFailedDownloadsAsync(
-                        _localization.GetString("dialog.redownload_failed_title"), reFailedEntries);
-                    if (openNexus)
-                    {
-                        foreach (var (_, homePageUrl) in reFailedEntries.Where(f => !string.IsNullOrEmpty(f.HomePageUrl)))
-                            Helpers.PlatformHelper.Open(homePageUrl!);
-                    }
-                    StatusMessage = _localization.GetString("status.applied_correct_version_failed", reDone, reFailedEntries.Count);
-                }
-                else if (reDone > 0)
-                {
-                    StatusMessage = _localization.GetString("status.applied_correct_version", reDone);
-                }
-            }
-        }
-
-        // ── No remaining work? ────────────────────────────────────────────────
-        if (diff.ToActivate.Count == 0 && diff.ToDeactivate.Count == 0 && diff.ToRollback.Count == 0)
-        {
-            _settings.Settings.ActiveProfileName = profileName;
-            SelectedProfileName = profileName;
-            await _settings.SaveAsync();
-            StatusMessage = _localization.GetString("status.profile_applied", profileName);
+            // Snap the dropdown back so it never shows a profile that was not applied.
+            SelectedProfileName = _settings.Settings.ActiveProfileName;
+            StatusMessage = _localization.GetString("status.profile_apply_cancelled", profileName);
             return;
         }
 
-        // Apply changes. Busy for the whole phase so watcher refreshes and other
-        // commands can't interleave with the folder moves.
         var failures = new List<string>();
+        var downloadFailures = new List<(string ModId, string? HomePageUrl)>();
+        var storagePath = _settings.Settings.StoragePath;
+        var gamePath = _settings.Settings.GamePath;
+
+        // Busy for the whole phase so watcher refreshes and other commands can't
+        // interleave with the downloads and folder moves.
         SetBusy(_localization.GetString("busy.applying_profile", profileName));
         try
         {
+            // ── Missing mods with a GitHub repository ─────────────────────────
+            var githubEntries = diff.ToDownload.Where(e => !string.IsNullOrEmpty(e.RepositoryUrl)).ToList();
+            for (var i = 0; i < githubEntries.Count; i++)
+            {
+                var entry = githubEntries[i];
+                BusyMessage = _localization.GetString("busy.resolving_mod", EntryName(entry));
+                try
+                {
+                    using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
+                    if (updateInfo?.DownloadUrl == null)
+                    {
+                        downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                        continue;
+                    }
+
+                    var step = i + 1;
+                    var progress = new Progress<double>(p =>
+                        BusyMessage = _localization.GetString("busy.downloading_multiple", EntryName(entry), step, githubEntries.Count) + $" {p:P0}");
+                    using var downloadCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                    var result = await _modInstall.DownloadAndInstallFromUrlAsync(
+                        updateInfo.DownloadUrl, gamePath, storagePath,
+                        progress, entry.ModId, NullIfBlank(entry.Version), downloadCts.Token);
+                    if (result.Count == 0) downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                }
+                catch (Exception ex)
+                {
+                    // Timeouts land here too; one failed download must not stop the rest.
+                    _logger.LogWarning(ex, "Profile download of {ModId} failed", entry.ModId);
+                    downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                }
+            }
+
+            // ── Installed mods at another version than the profile pins ───────
+            foreach (var entry in diff.ToRedownload.Where(e => !keepVersion.Contains(e.ModId)))
+            {
+                var currentMod = FindModById(allMods, entry.ModId);
+                if (currentMod == null) continue;
+
+                // A cached copy of the pinned version is restored locally; anything else is downloaded.
+                var isCached = await TryModChangeAsync(entry.ModId, async () =>
+                    await _versionCache.GetVersionArchivePathAsync(entry.ModId, entry.Version, storagePath) != null);
+                if (isCached)
+                {
+                    BusyMessage = _localization.GetString("status.rolling_back", EntryName(entry), entry.Version);
+                    if (!await TryModChangeAsync(entry.ModId, () =>
+                            _modInstall.RollbackToVersionAsync(entry.ModId, entry.Version, gamePath, storagePath)))
+                        failures.Add(_localization.GetString("dialog.profile_apply_failed_rollback", EntryName(entry), entry.Version));
+                    continue;
+                }
+
+                BusyMessage = _localization.GetString("busy.resolving_mod", EntryName(entry));
+                try
+                {
+                    using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    var updateInfo = await ResolveProfileEntryAsync(entry, resolveCts.Token);
+                    if (updateInfo?.DownloadUrl == null)
+                    {
+                        downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                        continue;
+                    }
+
+                    var progress = new Progress<double>(p =>
+                        BusyMessage = _localization.GetString("busy.download_progress", EntryName(entry), p));
+                    // UpdateModAsync archives the current version and keeps the active/inactive state.
+                    var ok = await _modInstall.UpdateModAsync(
+                        currentMod, updateInfo, gamePath, storagePath,
+                        progress, m => ConfirmExtraModsAsync(entry.ModId, m),
+                        requiredVersion: entry.Version);
+                    if (!ok) downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Profile version change of {ModId} failed", entry.ModId);
+                    downloadFailures.Add((FailedEntryLabel(entry), entry.HomePageUrl));
+                }
+            }
+
+            // Downloads add folders, so activation works from a fresh scan.
+            if (githubEntries.Count > 0 || diff.ToRedownload.Count > 0)
+            {
+                await RefreshModsAsync();
+                allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
+                diff = _profileService.ComputeDiff(profile, allMods);
+                BusyMessage = _localization.GetString("busy.applying_profile", profileName);
+            }
+
             foreach (var id in diff.ToDeactivate)
             {
                 var mod = FindModById(allMods, id);
                 if (mod == null || !mod.IsActive) continue;
-                if (!await _modInstall.DeactivateModAsync(mod, _settings.Settings.GamePath))
+                if (!await TryModChangeAsync(id, () => _modInstall.DeactivateModAsync(mod, gamePath)))
                     failures.Add(_localization.GetString("dialog.profile_apply_failed_deactivate", id));
             }
 
-            foreach (var (modId, _, toVersion) in diff.ToRollback)
+            foreach (var (modId, _, toVersion) in diff.ToRollback.Where(r => !keepVersion.Contains(r.ModId)))
             {
-                if (!await _modInstall.RollbackToVersionAsync(
-                        modId, toVersion, _settings.Settings.GamePath, _settings.Settings.StoragePath))
+                if (!await TryModChangeAsync(modId, () =>
+                        _modInstall.RollbackToVersionAsync(modId, toVersion, gamePath, storagePath)))
                     failures.Add(_localization.GetString("dialog.profile_apply_failed_rollback", modId, toVersion));
             }
 
@@ -1744,7 +1640,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 var mod = FindModById(allMods, id);
                 if (mod?.IsActive == true) continue;
-                if (mod == null || !await _modInstall.ActivateModAsync(mod, _settings.Settings.GamePath))
+                if (mod == null || !await TryModChangeAsync(id, () => _modInstall.ActivateModAsync(mod, gamePath)))
                     failures.Add(_localization.GetString("dialog.profile_apply_failed_activate", id));
             }
         }
@@ -1758,18 +1654,46 @@ public partial class MainWindowViewModel : ViewModelBase
         _settings.Settings.ActiveProfileName = profileName;
         SelectedProfileName = profileName;
         await _settings.SaveAsync();
+        // The folder moves above are done, so the lists still match the disk here.
         await RefreshModsAsync();
+        if (await SyncPlaceholdersAsync(profile)) await RefreshModsAsync();
 
-        if (failures.Count == 0)
+        var failureCount = failures.Count + downloadFailures.Count;
+        StatusMessage = failureCount == 0
+            ? _localization.GetString("status.profile_applied", profileName)
+            : _localization.GetString("status.profile_applied_with_failures", profileName, failureCount);
+
+        if (downloadFailures.Count > 0
+            && await _dialogService.ShowFailedDownloadsAsync(
+                _localization.GetString("dialog.failed_downloads_title"), downloadFailures))
         {
-            StatusMessage = _localization.GetString("status.profile_applied", profileName);
-            return;
+            foreach (var (_, homePageUrl) in downloadFailures.Where(f => !string.IsNullOrEmpty(f.HomePageUrl)))
+                Helpers.PlatformHelper.Open(homePageUrl!);
         }
 
-        StatusMessage = _localization.GetString("status.profile_applied_with_failures", profileName, failures.Count);
-        await _dialogService.ShowMessageAsync(
-            _localization.GetString("dialog.profile_apply_failed_title"),
-            _localization.GetString("dialog.profile_apply_failed_message") + "\n" + string.Join("\n", failures));
+        if (failures.Count > 0)
+        {
+            await _dialogService.ShowMessageAsync(
+                _localization.GetString("dialog.profile_apply_failed_title"),
+                _localization.GetString("dialog.profile_apply_failed_message") + "\n" + string.Join("\n", failures));
+        }
+    }
+
+    /// <summary>
+    /// Runs one mod change of a profile apply. An exception counts as a failed change,
+    /// so one broken mod folder does not stop the rest of the apply.
+    /// </summary>
+    private async Task<bool> TryModChangeAsync(string modId, Func<Task<bool>> change)
+    {
+        try
+        {
+            return await change();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Profile change for {ModId} failed", modId);
+            return false;
+        }
     }
 
     // Case-insensitive like ProfileService.ComputeDiff, which produced the ids.
@@ -1789,8 +1713,67 @@ public partial class MainWindowViewModel : ViewModelBase
         return _updateService.ResolveVersionAsync(entry.RepositoryUrl!, entry.ModId, entry.Version, ct);
     }
 
+    /// <summary>
+    /// Makes the placeholders in <c>Mods/</c> match <paramref name="profile"/>: every active
+    /// entry that is not installed gets one, and placeholders of mods the profile does not
+    /// use are removed. Returns true when anything on disk changed.
+    /// </summary>
+    private async Task<bool> SyncPlaceholdersAsync(ModProfile profile)
+    {
+        var gamePath = _settings.Settings.GamePath;
+        if (gamePath == null) return false;
+
+        var wanted = profile.Mods.Where(e => e.IsActive)
+            .Select(e => e.ModId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
+        var changed = false;
+
+        foreach (var placeholder in all.Where(m => m.IsPlaceholder && !wanted.Contains(m.Id)))
+        {
+            try
+            {
+                ModPlaceholder.Remove(placeholder.FolderPath);
+                changed = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not remove placeholder in {Path}", placeholder.FolderPath);
+            }
+        }
+
+        // Existing placeholders are in this set too, so they are not recreated.
+        var present = all.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var modsDir = Path.Combine(gamePath, "Mods");
+        foreach (var entry in profile.Mods.Where(e => e.IsActive && !present.Contains(e.ModId)))
+        {
+            var withNexusId = new ProfileModEntry
+            {
+                ModId         = entry.ModId,
+                DisplayName   = entry.DisplayName,
+                Version       = entry.Version,
+                IsActive      = entry.IsActive,
+                RepositoryUrl = entry.RepositoryUrl,
+                HomePageUrl   = entry.HomePageUrl,
+                NexusModId    = entry.NexusModId ?? NexusLinks.TryParseModId(entry.HomePageUrl)
+            };
+            try
+            {
+                if (await ModPlaceholder.CreateAsync(modsDir, withNexusId)) changed = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not create placeholder for {ModId}", entry.ModId);
+            }
+        }
+        return changed;
+    }
+
+    private static string EntryName(ProfileModEntry entry) =>
+        string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.ModId : entry.DisplayName;
+
     private static string FailedEntryLabel(ProfileModEntry entry) =>
-        string.IsNullOrWhiteSpace(entry.Version) ? entry.ModId : $"{entry.ModId} v{entry.Version}";
+        string.IsNullOrWhiteSpace(entry.Version) ? EntryName(entry) : $"{EntryName(entry)} v{entry.Version}";
 
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
@@ -1926,11 +1909,14 @@ public partial class MainWindowViewModel : ViewModelBase
 
             // Restore only if the name still exists; otherwise fall back to the active profile
             // (or "Default"). This handles the case where the currently-selected profile was deleted.
+            // No active profile stays blank: falling back to "Default" would apply it.
+            var active = _settings.Settings.ActiveProfileName;
             if (!string.IsNullOrEmpty(current) && ProfileNames.Contains(current))
                 SelectedProfileName = current;
+            else if (string.IsNullOrEmpty(active))
+                SelectedProfileName = "";
             else
-                SelectedProfileName = _settings.Settings.ActiveProfileName is { Length: > 0 } active
-                    && ProfileNames.Contains(active) ? active : ManagerStorage.DefaultProfileName;
+                SelectedProfileName = ProfileNames.Contains(active) ? active : ManagerStorage.DefaultProfileName;
         });
     }
 
@@ -2024,7 +2010,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         var vm = App.Services.GetRequiredService<ProfileViewModel>();
         await vm.LoadProfilesAsync(_settings.Settings.ProfilesPath);
-        vm.CurrentMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
+        vm.ImportProfileFile = ImportProfileFileAsync;
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 
@@ -2033,6 +2019,90 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (vm.Applied && vm.AppliedProfileName != null)
             await ApplyProfileAsync(vm.AppliedProfileName);
+    }
+
+    /// <summary>
+    /// Imports a profile .json: resolves a name clash, saves the profile and asks whether
+    /// to activate it. Returns the saved name when the user wants it activated, else null.
+    /// </summary>
+    private async Task<string?> ImportProfileFileAsync(string path)
+    {
+        try
+        {
+            var imported = await _profileService.ImportProfileAsync(path);
+            var overwritesActive = await ResolveImportNameAsync(imported);
+            if (overwritesActive == null) return null;
+
+            await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
+            await RefreshProfileListAsync();
+            StatusMessage = _localization.GetString("status.profile_imported", imported.Name);
+
+            if (overwritesActive.Value) await ForgetActiveProfileAsync();
+
+            return await AskActivateImportedAsync(imported.Name) ? imported.Name : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Profile import from {Path} failed", path);
+            await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"), ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Asks how to handle an imported profile whose name is taken and adjusts its name.
+    /// Returns null when the user cancels, otherwise whether the import replaces the active profile.
+    /// </summary>
+    private async Task<bool?> ResolveImportNameAsync(ModProfile imported)
+    {
+        var profilesPath = _settings.Settings.ProfilesPath;
+        // The active profile can exist without a file (the implicit "Default"), so it is
+        // replaced even when there is no clash to ask about.
+        if (!await _profileService.ProfileExistsAsync(imported.Name, profilesPath))
+            return IsActiveProfile(imported.Name);
+
+        switch (await _dialogService.ShowImportConflictAsync(imported.Name))
+        {
+            case ImportConflictChoice.Overwrite:
+                // Names are matched by their sanitized file name, so keep the stored spelling.
+                var existing = await _profileService.GetProfileAsync(imported.Name, profilesPath);
+                if (existing != null)
+                {
+                    imported.Name = existing.Name;
+                    imported.CreatedAt = existing.CreatedAt;
+                }
+                return IsActiveProfile(imported.Name);
+
+            case ImportConflictChoice.SaveAsNew:
+                imported.Name = await _profileService.GetUniqueProfileNameAsync(imported.Name, profilesPath);
+                return false;
+
+            default:
+                return null;
+        }
+    }
+
+    private Task<bool> AskActivateImportedAsync(string profileName) =>
+        _dialogService.ConfirmAsync(
+            _localization.GetString("dialog.activate_imported_title"),
+            _localization.GetString("dialog.activate_imported_message", profileName));
+
+    // Compared like profile files, so "Default" and "default" are the same profile.
+    private bool IsActiveProfile(string profileName) =>
+        string.Equals(ManagerStorage.ProfileFileName(profileName),
+            ManagerStorage.ProfileFileName(_settings.Settings.ActiveProfileName),
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Records that no profile is applied, for when the active profile's file was replaced
+    /// by an import. The dropdown goes blank, so picking the profile applies it and Save
+    /// cannot write the installed mods over the import.
+    /// </summary>
+    private async Task ForgetActiveProfileAsync()
+    {
+        _settings.Settings.ActiveProfileName = "";
+        await _settings.SaveAsync();
+        SelectedProfileName = "";
     }
 
     // ── Version history for selected mod ─────────────────────────────────────
@@ -2182,14 +2252,15 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // Use last-write-wins to handle any duplicates (e.g. mods with empty Id) (H3):
         // ToDictionary throws on duplicate/empty keys, so build via indexer instead.
+        // Placeholders never satisfy a dependency; the mod they stand for is not installed.
         var activeMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in ActiveMods)
-            if (!string.IsNullOrEmpty(m.Id))
+            if (!string.IsNullOrEmpty(m.Id) && !m.IsPlaceholder)
                 activeMap[m.Id] = m.Version;
 
         var inactiveMap = new Dictionary<string, ModItemViewModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in AvailableMods)
-            if (!string.IsNullOrEmpty(m.Id))
+            if (!string.IsNullOrEmpty(m.Id) && !m.IsPlaceholder)
                 inactiveMap[m.Id] = m;
 
         var trulyMissing = new List<string>();

@@ -80,6 +80,51 @@ public class ProfileServiceTests
     }
 
     [Fact]
+    public async Task ProfileExistsAsync_MatchesStoredProfileByName()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            Assert.False(await _service.ProfileExistsAsync("Default", tempDir));
+
+            await _service.SaveProfileAsync(new ModProfile { Name = "Default" }, tempDir);
+
+            Assert.True(await _service.ProfileExistsAsync("Default", tempDir));
+            Assert.False(await _service.ProfileExistsAsync("Other", tempDir));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ComputeDiff_TreatsPlaceholderAsNotInstalled()
+    {
+        var profile = new ModProfile
+        {
+            Mods =
+            [
+                new ProfileModEntry { ModId = "ModWithLink", IsActive = true, Version = "1.0.0", HomePageUrl = "https://nexusmods.com/x" }
+            ]
+        };
+        var currentMods = new List<ModInfo>
+        {
+            new() { Id = "ModWithLink", IsActive = true, Version = "1.0.0", IsPlaceholder = true },
+            new() { Id = "LeftoverPlaceholder", IsActive = true, Version = "1.0.0", IsPlaceholder = true }
+        };
+
+        var diff = _service.ComputeDiff(profile, currentMods);
+
+        Assert.Equal("ModWithLink", Assert.Single(diff.ToDownload).ModId);
+        Assert.Empty(diff.ToActivate);
+        Assert.Empty(diff.ToDeactivate);
+        Assert.Empty(diff.ToRollback);
+    }
+
+    [Fact]
     public void ComputeDiff_ComputesActivationsDeactivationsRollbacksAndDownloads()
     {
         var profile = new ModProfile
@@ -148,44 +193,66 @@ public class ProfileServiceTests
     }
 
     [Fact]
-    public void BuildImportPreview_ClassifiesInstallStatusAndDownloadLinks()
+    public void BuildApplyOverview_GroupsChangesAndListsModsThatCannotBeDownloaded()
     {
-        var currentMods = new List<ModInfo>
-        {
-            new() { Id = "ModActive", IsActive = true, DisplayName = "Active Mod" },
-            new() { Id = "ModInactive", IsActive = false, DisplayName = "Inactive Mod" }
-        };
-
         var profile = new ModProfile
         {
             Mods =
             [
-                new ProfileModEntry { ModId = "modactive", Version = "1.0.0", IsActive = true, RepositoryUrl = "https://github.com/a/b" },
-                new ProfileModEntry { ModId = "ModInactive", Version = "2.0.0", IsActive = true },
-                new ProfileModEntry { ModId = "ModMissingWithLink", Version = "3.0.0", IsActive = true, HomePageUrl = "https://nexusmods.com/x" },
-                new ProfileModEntry { ModId = "ModMissingNoLink", Version = "4.0.0", IsActive = true }
+                new ProfileModEntry { ModId = "ToActivate", Version = "1.0.0", IsActive = true },
+                new ProfileModEntry { ModId = "FromGitHub", DisplayName = "GitHub Mod", Version = "2.0.0", IsActive = true, RepositoryUrl = "https://github.com/a/b" },
+                new ProfileModEntry { ModId = "WrongVersion", Version = "1.0.0", IsActive = true, RepositoryUrl = "https://github.com/a/c" },
+                new ProfileModEntry { ModId = "NexusOnly", DisplayName = "Nexus Mod", Version = "3.0.0", IsActive = true, HomePageUrl = "https://www.nexusmods.com/derailvalley/mods/42" },
+                new ProfileModEntry { ModId = "StoredNexusId", IsActive = true, NexusModId = 7, HomePageUrl = "https://example.com/mod" },
+                new ProfileModEntry { ModId = "NoLink", IsActive = true },
+                new ProfileModEntry { ModId = "InactiveMissing", IsActive = false }
             ]
         };
+        var currentMods = new List<ModInfo>
+        {
+            new() { Id = "ToActivate", DisplayName = "Activate Me", IsActive = false, Version = "1.0.0" },
+            new() { Id = "WrongVersion", IsActive = true, Version = "1.2.0" },
+            new() { Id = "NotInProfile", IsActive = true, Version = "1.0.0" },
+            new() { Id = "NoLink", IsActive = true, IsPlaceholder = true }
+        };
 
-        var preview = _service.BuildImportPreview(profile, currentMods);
+        var diff = _service.ComputeDiff(profile, currentMods);
+        var overview = _service.BuildApplyOverview(profile, diff, currentMods);
 
-        Assert.Equal(4, preview.Count);
+        Assert.Equal("Activate Me", Assert.Single(overview.Activate).DisplayName);
+        Assert.Equal("NotInProfile", Assert.Single(overview.Deactivate).ModId);
+        Assert.Equal("GitHub Mod", Assert.Single(overview.Download).DisplayName);
 
-        // Case-insensitive match; display name comes from the installed mod.
-        Assert.Equal(ProfileModStatus.Active, preview[0].Status);
-        Assert.Equal("Active Mod", preview[0].DisplayName);
-        Assert.True(preview[0].CanAutoDownload);
+        var change = Assert.Single(overview.VersionSwitches);
+        Assert.Equal(("WrongVersion", "1.2.0", "1.0.0"), (change.ModId, change.FromVersion, change.ToVersion));
 
-        Assert.Equal(ProfileModStatus.Inactive, preview[1].Status);
-        Assert.Equal("Inactive Mod", preview[1].DisplayName);
-        Assert.False(preview[1].CanAutoDownload);
+        Assert.Equal(["NexusOnly", "StoredNexusId", "NoLink"], overview.NotFound.Select(m => m.ModId));
+        var nexus = overview.NotFound[0];
+        Assert.Equal("Nexus Mod", nexus.DisplayName);
+        Assert.Equal("https://www.nexusmods.com/derailvalley/mods/42", nexus.PageUrl);
+        Assert.True(nexus.IsNexusPage);
+        // A stored Nexus id wins over a non-Nexus homepage.
+        Assert.Equal("https://www.nexusmods.com/derailvalley/mods/7", overview.NotFound[1].PageUrl);
+        Assert.Null(overview.NotFound[2].PageUrl);
+        Assert.True(overview.NotFound[2].HasPlaceholder);
+        Assert.True(overview.HasWork);
+    }
 
-        Assert.Equal(ProfileModStatus.NotInstalled, preview[2].Status);
-        Assert.True(preview[2].CanAutoDownload);
-        Assert.Equal("ModMissingWithLink", preview[2].DisplayName); // falls back to ModId
+    [Fact]
+    public void BuildApplyOverview_MissingModWithPlaceholderAloneIsNoWork()
+    {
+        var profile = new ModProfile
+        {
+            Mods = [new ProfileModEntry { ModId = "NoLink", IsActive = true }]
+        };
+        var currentMods = new List<ModInfo>
+        {
+            new() { Id = "NoLink", IsActive = true, IsPlaceholder = true }
+        };
 
-        // Missing with no download link, previously skipped silently.
-        Assert.Equal(ProfileModStatus.NotInstalled, preview[3].Status);
-        Assert.False(preview[3].CanAutoDownload);
+        var overview = _service.BuildApplyOverview(profile, _service.ComputeDiff(profile, currentMods), currentMods);
+
+        Assert.Single(overview.NotFound);
+        Assert.False(overview.HasWork);
     }
 }

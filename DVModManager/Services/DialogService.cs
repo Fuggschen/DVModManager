@@ -273,140 +273,206 @@ public class DialogService : IDialogService
         return result;
     }
 
-    public async Task<ModProfile?> ShowProfileImportPreviewAsync(
-        string title, ModProfile profile,
-        IReadOnlyList<ProfileImportPreviewItem> items, bool showSecurityWarning)
+    public async Task<ImportConflictChoice> ShowImportConflictAsync(string profileName)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return ImportConflictChoice.Cancel;
+
+        var tcs = new TaskCompletionSource<ImportConflictChoice>();
+
+        var overwriteBtn = new Button { Content = _loc.GetString("dialog.button.overwrite"), Padding = new Avalonia.Thickness(16, 6) };
+        var saveAsNewBtn = new Button { Content = _loc.GetString("dialog.button.save_as_new"), Padding = new Avalonia.Thickness(16, 6) };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+
+        overwriteBtn.Click += (_, _) => tcs.TrySetResult(ImportConflictChoice.Overwrite);
+        saveAsNewBtn.Click += (_, _) => tcs.TrySetResult(ImportConflictChoice.SaveAsNew);
+        cancelBtn.Click += (_, _) => tcs.TrySetResult(ImportConflictChoice.Cancel);
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("dialog.import_conflict_title"),
+            Width = 440,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new StackPanel
+            {
+                Margin = new Avalonia.Thickness(20),
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = _loc.GetString("dialog.import_conflict_message", profileName),
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                        Spacing = 12,
+                        Children = { overwriteBtn, saveAsNewBtn, cancelBtn }
+                    }
+                }
+            }
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(ImportConflictChoice.Cancel);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
+    public async Task<IReadOnlySet<string>?> ShowProfileApplyOverviewAsync(string profileName, ProfileApplyOverview overview)
     {
         var owner = GetDialogOwner();
         if (owner == null) return null;
 
-        var tcs = new TaskCompletionSource<ModProfile?>();
-        var checkboxes = new List<(ProfileImportPreviewItem Item, CheckBox Box)>();
+        var tcs = new TaskCompletionSource<IReadOnlySet<string>?>();
+        var switchBoxes = new List<(string ModId, CheckBox Box)>();
+        // The app's red and muted-text colours: the dot red (#e74c3c) is too dark for
+        // text on the dark theme, and plain gray misses AA contrast at this size.
+        var missingBrush = new SolidColorBrush(Color.Parse("#f38ba8"));
+        var hintBrush = new SolidColorBrush(Color.Parse("#a6adc8"));
 
-        var content = new StackPanel { Margin = new Avalonia.Thickness(20), Spacing = 12 };
+        var sections = new StackPanel { Spacing = 14 };
 
-        if (showSecurityWarning)
+        StackPanel Section(string headerKey, int count, IBrush? headerBrush = null)
         {
-            content.Children.Add(new TextBlock
+            var section = new StackPanel { Spacing = 4 };
+            var header = new TextBlock
             {
-                Text = _loc.GetString("import.modpack.security_warning"),
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = Brushes.OrangeRed
-            });
-        }
-
-        content.Children.Add(new TextBlock
-        {
-            Text = _loc.GetString("import.preview.header"),
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        // Missing mods with no download link would be skipped silently on apply, so call them out.
-        var noLink = items
-            .Where(i => i.Status == ProfileModStatus.NotInstalled && !i.CanAutoDownload)
-            .Select(i => "  • " + i.ModId)
-            .ToList();
-        if (noLink.Count > 0)
-        {
-            var warn = new StackPanel { Spacing = 4 };
-            warn.Children.Add(new TextBlock
-            {
-                Text = _loc.GetString("import.preview.no_link"),
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = Brushes.OrangeRed
-            });
-            warn.Children.Add(new TextBlock
-            {
-                Text = string.Join("\n", noLink),
+                Text = _loc.GetString(headerKey, count),
+                FontWeight = FontWeight.SemiBold,
                 TextWrapping = TextWrapping.Wrap
-            });
-            content.Children.Add(warn);
+            };
+            if (headerBrush != null) header.Foreground = headerBrush;
+            section.Children.Add(header);
+            sections.Children.Add(section);
+            return section;
         }
 
-        var rows = new StackPanel { Spacing = 8 };
-        foreach (var item in items)
+        TextBlock ModLine(string name, string? version) => new()
         {
-            var box = new CheckBox { IsChecked = true, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top };
-            checkboxes.Add((item, box));
-
-            var statusText = item.Status switch
-            {
-                ProfileModStatus.Active => _loc.GetString("import.preview.status_active"),
-                ProfileModStatus.Inactive => _loc.GetString("import.preview.status_inactive"),
-                _ => _loc.GetString("import.preview.status_not_installed")
-            };
-            var statusBrush = item.Status switch
-            {
-                ProfileModStatus.Active => Brushes.Green,
-                ProfileModStatus.Inactive => Brushes.Gray,
-                _ => item.CanAutoDownload ? Brushes.DarkOrange : Brushes.OrangeRed
-            };
-
-            var info = new StackPanel { Spacing = 2 };
-            info.Children.Add(new TextBlock
-            {
-                Text = item.DisplayName,
-                FontWeight = FontWeight.Bold,
-                TextWrapping = TextWrapping.Wrap
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = "v" + item.Version,
-                Foreground = Brushes.Gray,
-                FontSize = 11
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = statusText,
-                Foreground = statusBrush,
-                FontSize = 11,
-                FontWeight = FontWeight.SemiBold
-            });
-            if (item.Status == ProfileModStatus.NotInstalled && !item.CanAutoDownload)
-            {
-                info.Children.Add(new TextBlock
-                {
-                    Text = _loc.GetString("import.preview.manual_only"),
-                    Foreground = Brushes.OrangeRed,
-                    FontSize = 10,
-                    FontStyle = FontStyle.Italic
-                });
-            }
-
-            var row = new StackPanel
-            {
-                Orientation = Avalonia.Layout.Orientation.Horizontal,
-                Spacing = 10
-            };
-            row.Children.Add(box);
-            row.Children.Add(info);
-            rows.Children.Add(row);
-        }
-
-        content.Children.Add(new ScrollViewer { MaxHeight = 300, Content = rows });
-
-        var importBtn = new Button { Content = _loc.GetString("import.button.confirm") };
-        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel") };
-        importBtn.Click += (_, _) =>
-        {
-            profile.Mods = checkboxes.Where(c => c.Box.IsChecked == true)
-                                     .Select(c => c.Item.Entry).ToList();
-            tcs.TrySetResult(profile);
+            Text = string.IsNullOrEmpty(version) ? name : $"{name}  v{version}",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Avalonia.Thickness(12, 0, 0, 0)
         };
+
+        if (overview.Activate.Count > 0)
+        {
+            var s = Section("apply_overview.activate", overview.Activate.Count);
+            foreach (var m in overview.Activate) s.Children.Add(ModLine(m.DisplayName, m.Version));
+        }
+        if (overview.Deactivate.Count > 0)
+        {
+            var s = Section("apply_overview.deactivate", overview.Deactivate.Count);
+            foreach (var m in overview.Deactivate) s.Children.Add(ModLine(m.DisplayName, m.Version));
+        }
+        if (overview.Download.Count > 0)
+        {
+            var s = Section("apply_overview.download", overview.Download.Count);
+            foreach (var m in overview.Download) s.Children.Add(ModLine(m.DisplayName, m.Version));
+        }
+        if (overview.VersionSwitches.Count > 0)
+        {
+            var s = Section("apply_overview.switch_version", overview.VersionSwitches.Count);
+            s.Children.Add(new TextBlock
+            {
+                Text = _loc.GetString("apply_overview.switch_version_hint"),
+                Foreground = hintBrush,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
+            });
+            foreach (var v in overview.VersionSwitches)
+            {
+                var box = new CheckBox
+                {
+                    IsChecked = true,
+                    Content = $"{v.DisplayName}  v{v.FromVersion} → v{v.ToVersion}",
+                    Margin = new Avalonia.Thickness(8, 0, 0, 0)
+                };
+                switchBoxes.Add((v.ModId, box));
+                s.Children.Add(box);
+            }
+        }
+        if (overview.NotFound.Count > 0)
+        {
+            var s = Section("apply_overview.not_found", overview.NotFound.Count, missingBrush);
+            foreach (var m in overview.NotFound)
+            {
+                var row = new DockPanel { Margin = new Avalonia.Thickness(12, 0, 0, 0), LastChildFill = true };
+                if (m.PageUrl is { } url)
+                {
+                    var open = new Button
+                    {
+                        Content = _loc.GetString(m.IsNexusPage ? "button.open_on_nexus" : "apply_overview.open_homepage"),
+                        Padding = new Avalonia.Thickness(8, 2),
+                        FontSize = 11,
+                        Margin = new Avalonia.Thickness(8, 0, 0, 0)
+                    };
+                    open.Click += (_, _) => Helpers.PlatformHelper.Open(url);
+                    DockPanel.SetDock(open, Avalonia.Controls.Dock.Right);
+                    row.Children.Add(open);
+                }
+                else
+                {
+                    var noLink = new TextBlock
+                    {
+                        Text = _loc.GetString("apply_overview.no_link"),
+                        Foreground = hintBrush,
+                        FontSize = 11,
+                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                        Margin = new Avalonia.Thickness(8, 0, 0, 0)
+                    };
+                    DockPanel.SetDock(noLink, Avalonia.Controls.Dock.Right);
+                    row.Children.Add(noLink);
+                }
+                row.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(m.Version) ? m.DisplayName : $"{m.DisplayName}  v{m.Version}",
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+                });
+                s.Children.Add(row);
+            }
+            s.Children.Add(new TextBlock
+            {
+                Text = _loc.GetString("apply_overview.not_found_note"),
+                Foreground = hintBrush,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        var applyBtn = new Button { Content = _loc.GetString("dialog.button.apply"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+        applyBtn.Click += (_, _) => tcs.TrySetResult(switchBoxes
+            .Where(c => c.Box.IsChecked != true)
+            .Select(c => c.ModId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
         cancelBtn.Click += (_, _) => tcs.TrySetResult(null);
 
-        content.Children.Add(new StackPanel
+        var buttons = new StackPanel
         {
             Orientation = Avalonia.Layout.Orientation.Horizontal,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
             Spacing = 12,
-            Children = { importBtn, cancelBtn }
-        });
+            Children = { applyBtn, cancelBtn }
+        };
+
+        // Buttons dock to the bottom so a long list scrolls instead of pushing them off-screen.
+        var content = new DockPanel { Margin = new Avalonia.Thickness(20) };
+        buttons.Margin = new Avalonia.Thickness(0, 16, 0, 0);
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
+        content.Children.Add(buttons);
+        content.Children.Add(new ScrollViewer { Content = sections });
 
         var dialog = new Window
         {
-            Title = title,
-            Width = 460,
+            Title = _loc.GetString("dialog.apply_overview_title", profileName),
+            Width = 480,
             MaxHeight = 640,
             SizeToContent = SizeToContent.Height,
             CanResize = false,

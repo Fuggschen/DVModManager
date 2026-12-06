@@ -11,11 +11,13 @@ public interface IProfileService
     Task<string> ExportProfileAsync(ModProfile profile, string destinationFilePath);
     Task<ModProfile> ImportProfileAsync(string sourceFilePath);
     Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath);
+    /// <summary>True when a profile with this name is stored, compared by its sanitized file name.</summary>
+    Task<bool> ProfileExistsAsync(string name, string profilesPath);
     /// <summary>Returns a profile name that doesn't collide with existing files, appending (2), (3) etc. as needed.</summary>
     Task<string> GetUniqueProfileNameAsync(string name, string profilesPath);
     ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
-    /// <summary>Builds the per-mod rows shown in the import preview.</summary>
-    IReadOnlyList<ProfileImportPreviewItem> BuildImportPreview(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
+    /// <summary>Groups <paramref name="diff"/> into what the apply overview shows, plus profile mods that cannot be downloaded.</summary>
+    ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods);
 }
 
 public record ProfileDiff(

@@ -105,6 +105,9 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
 
     public ModInfo ModInfo => _modInfo;
 
+    /// <summary>True when the folder only holds a placeholder.json for a profile mod.</summary>
+    public bool IsPlaceholder => _modInfo.IsPlaceholder;
+
     private string LocalizeStatus(string key, string fallback, params object?[] args)
     {
         if (_localization == null)
@@ -123,6 +126,7 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
         ModState.MissingDependency => LocalizeStatus("modstate.missing_dependency", "Missing dependency"),
         ModState.NoMetadata        => LocalizeStatus("modstate.no_metadata", "No metadata"),
         ModState.Missing           => LocalizeStatus("modstate.missing", "Missing — not found on disk"),
+        ModState.Placeholder       => LocalizeStatus("modstate.placeholder", "Not installed"),
         ModState.Active            => LocalizeStatus("modstate.active", "Active"),
         _                          => LocalizeStatus("modstate.inactive", "Inactive")
     };
@@ -139,7 +143,7 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     {
         ModState.Active          => new SolidColorBrush(Color.Parse("#2ecc71")),
         ModState.UpdateAvailable => new SolidColorBrush(Color.Parse("#f39c12")),
-        ModState.MissingDependency or ModState.NoMetadata or ModState.Missing
+        ModState.MissingDependency or ModState.NoMetadata or ModState.Missing or ModState.Placeholder
                                  => new SolidColorBrush(Color.Parse("#e74c3c")),
         _                        => new SolidColorBrush(Color.Parse("#7f8c8d"))
     };

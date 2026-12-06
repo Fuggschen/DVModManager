@@ -107,6 +107,10 @@ public class ProfileService : IProfileService
                                  : null;
                 if (modFolder == null) continue;
 
+                // A placeholder has no mod files; profile.json already carries its id and links.
+                if (InfoJsonLocator.Locate(modFolder) == null
+                    && ModPlaceholder.Locate(modFolder) != null) continue;
+
                 foreach (var file in Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories))
                 {
                     var relative = Path.GetRelativePath(modFolder, file)
@@ -119,6 +123,9 @@ public class ProfileService : IProfileService
         });
         return zipPath;
     }
+
+    public Task<bool> ProfileExistsAsync(string name, string profilesPath) =>
+        Task.FromResult(File.Exists(GetProfileFilePath(name, profilesPath)));
 
     public Task<string> GetUniqueProfileNameAsync(string name, string profilesPath)
     {
@@ -136,6 +143,8 @@ public class ProfileService : IProfileService
     {
         // Use last-write-wins to tolerate duplicate mod IDs (e.g. same mod in both
         // Mods/ and Mods.inactive/ simultaneously after a failed move).
+        // Placeholders count as not installed, so their downloads are retried.
+        currentMods = currentMods.Where(m => !m.IsPlaceholder).ToList();
         var currentById = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in currentMods)
             if (!string.IsNullOrEmpty(m.Id))
@@ -185,32 +194,64 @@ public class ProfileService : IProfileService
         return new ProfileDiff(toActivate, toDeactivate, toRollback, toDownload, toRedownload);
     }
 
-    public IReadOnlyList<ProfileImportPreviewItem> BuildImportPreview(
-        ModProfile profile, IReadOnlyList<ModInfo> currentMods)
+    public ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods)
     {
-        // Last-write-wins lookup so duplicate IDs don't throw (same rule as ComputeDiff).
-        var currentById = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        // Same last-write-wins lookup as ComputeDiff; placeholders are not installed mods.
+        var installed = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        var placeholderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in currentMods)
-            if (!string.IsNullOrEmpty(m.Id))
-                currentById[m.Id] = m;
-
-        var items = new List<ProfileImportPreviewItem>();
-        foreach (var entry in profile.Mods)
         {
-            currentById.TryGetValue(entry.ModId, out var current);
-            items.Add(new ProfileImportPreviewItem
-            {
-                Entry = entry,
-                DisplayName = current?.EffectiveDisplayName ?? entry.ModId,
-                Status = current == null
-                    ? ProfileModStatus.NotInstalled
-                    : (current.IsActive ? ProfileModStatus.Active : ProfileModStatus.Inactive),
-                CanAutoDownload = !string.IsNullOrEmpty(entry.RepositoryUrl)
-                                  || !string.IsNullOrEmpty(entry.HomePageUrl)
-            });
+            if (string.IsNullOrEmpty(m.Id)) continue;
+            if (m.IsPlaceholder) placeholderIds.Add(m.Id);
+            else installed[m.Id] = m;
         }
-        return items;
+
+        var entries = new Dictionary<string, ProfileModEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in profile.Mods)
+            if (!string.IsNullOrEmpty(e.ModId))
+                entries[e.ModId] = e;
+
+        string NameOf(string id) =>
+            installed.TryGetValue(id, out var mod) ? mod.EffectiveDisplayName
+            : entries.TryGetValue(id, out var entry) && !string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.DisplayName
+            : id;
+
+        OverviewMod Installed(string id) =>
+            new(id, NameOf(id), installed.TryGetValue(id, out var mod) ? mod.Version : null);
+
+        var versionSwitches = diff.ToRedownload
+            .Where(e => installed.ContainsKey(e.ModId))
+            .Select(e => new OverviewVersionSwitch(e.ModId, NameOf(e.ModId), installed[e.ModId].Version, e.Version))
+            .Concat(diff.ToRollback.Select(r => new OverviewVersionSwitch(r.ModId, NameOf(r.ModId), r.FromVersion, r.ToVersion)))
+            .ToList();
+
+        // Built from the profile rather than the diff: ComputeDiff drops entries without any link.
+        var notFound = profile.Mods
+            .Where(e => e.IsActive && !installed.ContainsKey(e.ModId) && string.IsNullOrEmpty(e.RepositoryUrl))
+            .Select(e =>
+            {
+                var nexusId = e.NexusModId ?? NexusLinks.TryParseModId(e.HomePageUrl);
+                var pageUrl = nexusId is { } id ? NexusLinks.ModPageUrl(id)
+                    : string.IsNullOrEmpty(e.HomePageUrl) ? null : e.HomePageUrl;
+                return new OverviewMissing(e.ModId, NameOf(e.ModId), NullIfBlank(e.Version), pageUrl,
+                    IsNexusPage: nexusId != null, HasPlaceholder: placeholderIds.Contains(e.ModId));
+            })
+            .ToList();
+
+        return new ProfileApplyOverview
+        {
+            Activate = diff.ToActivate.Select(Installed).ToList(),
+            Deactivate = diff.ToDeactivate.Select(Installed).ToList(),
+            Download = diff.ToDownload
+                .Where(e => !string.IsNullOrEmpty(e.RepositoryUrl))
+                .Select(e => new OverviewMod(e.ModId, NameOf(e.ModId), NullIfBlank(e.Version)))
+                .ToList(),
+            VersionSwitches = versionSwitches,
+            NotFound = notFound
+        };
     }
+
+    private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
     private static string GetProfileFilePath(string name, string profilesPath) =>
         Path.Combine(profilesPath, ManagerStorage.ProfileFileName(name));

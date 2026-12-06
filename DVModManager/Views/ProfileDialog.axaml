@@ -93,6 +93,7 @@
 
                 <Button Content="{conv:Localize profile.button_import}"
                         Command="{Binding ImportCommand}"
+                        CommandParameter="{Binding $parent[Window]}"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Center"
                         Background="#313244"

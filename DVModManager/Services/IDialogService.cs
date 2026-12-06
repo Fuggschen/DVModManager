@@ -5,6 +5,8 @@ namespace DVModManager.Services;
 
 public enum ExportOption { Json, Zip, Cancel }
 
+public enum ImportConflictChoice { Overwrite, SaveAsNew, Cancel }
+
 public interface IDialogService
 {
     void SetOwner(Window owner);
@@ -19,7 +21,11 @@ public interface IDialogService
     Task<bool> ShowFailedDownloadsAsync(string title, IReadOnlyList<(string ModId, string? HomePageUrl)> failedMods);
     /// <summary>Shows export format choice: JSON, ZIP, or Cancel.</summary>
     Task<ExportOption> ShowExportOptionsAsync(string title);
-    /// <summary>Lets the user opt mods out of an import; returns the filtered profile, or null if cancelled.</summary>
-    Task<ModProfile?> ShowProfileImportPreviewAsync(
-        string title, ModProfile profile, IReadOnlyList<ProfileImportPreviewItem> items, bool showSecurityWarning);
+    /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
+    Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
+    /// <summary>
+    /// Shows what applying a profile will change. Returns the ids of version switches the
+    /// user unticked, or null if the apply was cancelled.
+    /// </summary>
+    Task<IReadOnlySet<string>?> ShowProfileApplyOverviewAsync(string profileName, ProfileApplyOverview overview);
 }
