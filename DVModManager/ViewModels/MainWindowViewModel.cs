@@ -686,92 +686,13 @@ public partial class MainWindowViewModel : ViewModelBase
         var zipPaths = paths.Where(p => Path.GetExtension(p).Equals(".zip", StringComparison.OrdinalIgnoreCase)).ToList();
         if (zipPaths.Count == 0) return;
 
-        // ── Single ZIP: check for profile.json inside → modpack import ───
-        if (zipPaths.Count == 1)
-        {
-            ModProfile? embeddedProfile = null;
-            try
-            {
-                using var zip = System.IO.Compression.ZipFile.OpenRead(zipPaths[0]);
-                var profileEntry = zip.Entries.FirstOrDefault(e =>
-                    string.Equals(e.FullName, "profile.json", StringComparison.OrdinalIgnoreCase));
-                if (profileEntry != null)
-                {
-                    using var sr = new System.IO.StreamReader(profileEntry.Open());
-                    var json = await sr.ReadToEndAsync();
-                    embeddedProfile = System.Text.Json.JsonSerializer.Deserialize<ModProfile>(json);
-                }
-            }
-            catch { /* not a valid zip or no profile — fall through to normal install */ }
+        var (modArchives, profileToApply) = await ImportModpacksAsync(zipPaths);
+        if (modArchives.Count > 0) await InstallPickedArchivesAsync(modArchives, _settings.Settings.GamePath);
+        if (profileToApply != null) await ApplyProfileAsync(profileToApply);
+    }
 
-            if (embeddedProfile != null)
-            {
-                if (!await _dialogService.ConfirmAsync(
-                        _localization.GetString("import.modpack.title"),
-                        _localization.GetString("import.modpack.security_warning")))
-                    return;
-
-                var imported = embeddedProfile;
-                var overwritesActive = await ResolveImportNameAsync(imported);
-                if (overwritesActive == null) return;
-
-                string? savedName = null;
-                SetBusy(_localization.GetString("import.modpack.title") + "…");
-                try
-                {
-                    var tempDir = Path.Combine(Path.GetTempPath(), "dvmm_modpack_" + Guid.NewGuid());
-                    try
-                    {
-                        await Task.Run(() =>
-                            System.IO.Compression.ZipFile.ExtractToDirectory(zipPaths[0], tempDir, overwriteFiles: true));
-
-                        // Install only the bundled mods the profile lists.
-                        var keptIds = imported.Mods
-                            .Select(m => m.ModId)
-                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        var modsDir = Path.Combine(tempDir, "mods");
-                        if (Directory.Exists(modsDir))
-                        {
-                            foreach (var modFolder in Directory.GetDirectories(modsDir))
-                            {
-                                if (!keptIds.Contains(Path.GetFileName(modFolder)))
-                                    continue;
-                                await _modInstall.InstallFromFolderAsync(
-                                    modFolder,
-                                    _settings.Settings.GamePath,
-                                    _settings.Settings.StoragePath,
-                                    activate: false);
-                            }
-                        }
-
-                        await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
-                        savedName = imported.Name;
-                        await RefreshModsAsync();
-                        await RefreshProfileListAsync();
-                        StatusMessage = _localization.GetString("status.modpack_imported", savedName);
-                    }
-                    finally
-                    {
-                        try { Directory.Delete(tempDir, true); }
-                        catch (Exception ex) { _logger.LogDebug(ex, "Cleanup of {Path} failed", tempDir); }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Modpack import from {Path} failed", zipPaths[0]);
-                    ClearBusy();
-                    StatusMessage = _localization.GetString("status.modpack_import_failed");
-                }
-                ClearBusy();
-
-                if (savedName == null) return;
-                if (overwritesActive.Value) await ForgetActiveProfileAsync();
-                if (await AskActivateImportedAsync(savedName))
-                    await ApplyProfileAsync(savedName);
-                return;
-            }
-        }
-
+    private async Task InstallPickedArchivesAsync(List<string> zipPaths, string gamePath)
+    {
         // ── Regular mod archive install (one or multiple) ─────────────────
         var installedNames = new List<string>();
         var failedCount = 0;
@@ -782,7 +703,7 @@ public partial class MainWindowViewModel : ViewModelBase
             SetBusy(_localization.GetString("busy.installing_mod", Path.GetFileName(zipPath)));
             var declined = false;
             var mods = await _modInstall.InstallFromArchiveAsync(
-                zipPath, _settings.Settings.GamePath, _settings.Settings.StoragePath,
+                zipPath, gamePath, _settings.Settings.StoragePath,
                 confirmMultiple: async m =>
                 {
                     var ok = await ConfirmMultipleModsAsync(zipPath, m);
@@ -820,11 +741,19 @@ public partial class MainWindowViewModel : ViewModelBase
     /// Installs one or more dropped archive files. If <paramref name="activate"/> is true,
     /// each mod is also activated after install (with dependency resolution). If a dependency
     /// is missing, the mod is installed but not activated (stays in Available).
+    /// Modpacks from the profile ZIP export are imported as profiles instead.
     /// </summary>
     public async Task InstallDroppedArchivesAsync(IReadOnlyList<string> archivePaths, bool activate)
     {
         if (_settings.Settings.GamePath == null) return;
 
+        var (modArchives, profileToApply) = await ImportModpacksAsync(archivePaths);
+        if (modArchives.Count > 0) await InstallDroppedModArchivesAsync(modArchives, _settings.Settings.GamePath, activate);
+        if (profileToApply != null) await ApplyProfileAsync(profileToApply);
+    }
+
+    private async Task InstallDroppedModArchivesAsync(IReadOnlyList<string> archivePaths, string gamePath, bool activate)
+    {
         var installedNames = new List<string>();
         var activatedNames = new List<string>();
         var failedCount = 0;
@@ -844,7 +773,7 @@ public partial class MainWindowViewModel : ViewModelBase
             SetBusy(_localization.GetString("busy.installing_mod", Path.GetFileName(path)));
             var declined = false;
             var mods = await _modInstall.InstallFromArchiveAsync(
-                path, _settings.Settings.GamePath, _settings.Settings.StoragePath, activate: false,
+                path, gamePath, _settings.Settings.StoragePath, activate: false,
                 confirmMultiple: async m =>
                 {
                     var ok = await ConfirmMultipleModsAsync(path, m);
@@ -889,7 +818,7 @@ public partial class MainWindowViewModel : ViewModelBase
                     continue;
                 }
 
-                var success = await _modInstall.ActivateModAsync(installed.ModInfo, _settings.Settings.GamePath);
+                var success = await _modInstall.ActivateModAsync(installed.ModInfo, gamePath);
                 if (success)
                 {
                     installed.SyncFromModel();
@@ -2010,7 +1939,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         var vm = App.Services.GetRequiredService<ProfileViewModel>();
         await vm.LoadProfilesAsync(_settings.Settings.ProfilesPath);
-        vm.ImportProfileFile = ImportProfileFileAsync;
+        vm.ImportProfileFile = (path, onImportStarted) => ImportProfileFileAsync(path, onImportStarted);
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 
@@ -2022,11 +1951,21 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Imports a profile .json: resolves a name clash, saves the profile and asks whether
+    /// Imports a profile .json or a modpack .zip: resolves a name clash, saves the profile and asks whether
     /// to activate it. Returns the saved name when the user wants it activated, else null.
     /// </summary>
-    private async Task<string?> ImportProfileFileAsync(string path)
+    private async Task<string?> ImportProfileFileAsync(string path, Action<string>? onImportStarted = null)
     {
+        if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            var modpack = _profileService.ReadModpackProfile(path);
+            if (modpack != null) return await ImportModpackAsync(path, modpack, onImportStarted);
+
+            await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"),
+                _localization.GetString("import.modpack.not_a_modpack", Path.GetFileName(path)));
+            return null;
+        }
+
         try
         {
             var imported = await _profileService.ImportProfileAsync(path);
@@ -2047,6 +1986,110 @@ public partial class MainWindowViewModel : ViewModelBase
             await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"), ex.Message);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Imports the modpacks among <paramref name="zipPaths"/>, detected by content rather than
+    /// extension. Returns the other archives, to install as mods, and the profile the user
+    /// wants activated (the last one when several modpacks are imported).
+    /// </summary>
+    private async Task<(List<string> ModArchives, string? ProfileToApply)> ImportModpacksAsync(
+        IReadOnlyList<string> zipPaths)
+    {
+        var modArchives = new List<string>();
+        string? profileToApply = null;
+        foreach (var path in zipPaths)
+        {
+            var modpack = _profileService.ReadModpackProfile(path);
+            if (modpack == null)
+            {
+                modArchives.Add(path);
+                continue;
+            }
+            profileToApply = await ImportModpackAsync(path, modpack) ?? profileToApply;
+        }
+        return (modArchives, profileToApply);
+    }
+
+    /// <summary>
+    /// Installs the mods bundled in a modpack (inactive) and saves its profile, then asks
+    /// whether to activate it. Returns the saved name when the user wants it activated, else null.
+    /// </summary>
+    private async Task<string?> ImportModpackAsync(string zipPath, ModProfile imported,
+        Action<string>? onImportStarted = null)
+    {
+        var gamePath = _settings.Settings.GamePath;
+        if (string.IsNullOrEmpty(gamePath)) return null;
+
+        // The profile dialog and drag & drop bypass the command's CanModify check.
+        if (IsGameRunning)
+        {
+            await _dialogService.ShowMessageAsync(_localization.GetString("import.modpack.title"),
+                _localization.GetString("status.game_running_locked"));
+            return null;
+        }
+
+        if (!await _dialogService.ConfirmAsync(
+                _localization.GetString("import.modpack.title"),
+                _localization.GetString("import.modpack.security_warning")))
+            return null;
+
+        var overwritesActive = await ResolveImportNameAsync(imported);
+        if (overwritesActive == null) return null;
+
+        onImportStarted?.Invoke(imported.Name);
+        SetBusy(_localization.GetString("import.modpack.title") + "…");
+        try
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "dvmm_modpack_" + Guid.NewGuid());
+            try
+            {
+                await Task.Run(() =>
+                    System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, tempDir, overwriteFiles: true));
+
+                // Install only the bundled mods the profile lists.
+                var keptIds = imported.Mods
+                    .Select(m => m.ModId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var modsDir = Path.Combine(tempDir, "mods");
+                if (Directory.Exists(modsDir))
+                {
+                    foreach (var modFolder in Directory.GetDirectories(modsDir))
+                    {
+                        if (!keptIds.Contains(Path.GetFileName(modFolder)))
+                            continue;
+                        await _modInstall.InstallFromFolderAsync(
+                            modFolder,
+                            gamePath,
+                            _settings.Settings.StoragePath,
+                            activate: false);
+                    }
+                }
+
+                await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
+                await RefreshModsAsync();
+                await RefreshProfileListAsync();
+                StatusMessage = _localization.GetString("status.modpack_imported", imported.Name);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); }
+                catch (Exception ex) { _logger.LogDebug(ex, "Cleanup of {Path} failed", tempDir); }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Modpack import from {Path} failed", zipPath);
+            ClearBusy();
+            StatusMessage = _localization.GetString("status.modpack_import_failed");
+            // A status line is hidden behind the profile dialog, so say it in a dialog too.
+            await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"), ex.Message);
+            return null;
+        }
+        ClearBusy();
+
+        if (overwritesActive.Value) await ForgetActiveProfileAsync();
+        return await AskActivateImportedAsync(imported.Name) ? imported.Name : null;
     }
 
     /// <summary>

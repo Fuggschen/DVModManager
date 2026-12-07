@@ -21,6 +21,8 @@ public class DialogService : IDialogService
     /// The window dialogs should be owned by. Prefers the currently active
     /// window so popups opened from modal children (e.g. the Settings dialog)
     /// stack above their caller instead of hanging off the main window.
+    /// With no active window (focus lost after a file picker or a long busy phase) it
+    /// takes the newest visible one, so a prompt can't hide behind an open modal child.
     /// </summary>
     private Window? GetDialogOwner()
     {
@@ -31,6 +33,13 @@ public class DialogService : IDialogService
             {
                 if (window.IsVisible && window.IsActive)
                     return window;
+            }
+
+            // Windows lists open windows in opening order.
+            for (var i = desktop.Windows.Count - 1; i >= 0; i--)
+            {
+                if (desktop.Windows[i].IsVisible)
+                    return desktop.Windows[i];
             }
         }
         return _owner;

@@ -11,6 +11,11 @@ public interface IProfileService
     Task<string> ExportProfileAsync(ModProfile profile, string destinationFilePath);
     Task<ModProfile> ImportProfileAsync(string sourceFilePath);
     Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath);
+    /// <summary>
+    /// Returns the profile of a modpack written by <see cref="ExportProfileAsZipAsync"/>, or null
+    /// when the file is not such a modpack (a plain mod archive, a corrupt zip, any other file).
+    /// </summary>
+    ModProfile? ReadModpackProfile(string zipPath);
     /// <summary>True when a profile with this name is stored, compared by its sanitized file name.</summary>
     Task<bool> ProfileExistsAsync(string name, string profilesPath);
     /// <summary>Returns a profile name that doesn't collide with existing files, appending (2), (3) etc. as needed.</summary>

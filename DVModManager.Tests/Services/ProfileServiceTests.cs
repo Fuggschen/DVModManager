@@ -255,4 +255,71 @@ public class ProfileServiceTests
         Assert.Single(overview.NotFound);
         Assert.False(overview.HasWork);
     }
+
+    [Fact]
+    public async Task ReadModpackProfile_ReadsTheProfileOfAnExportedZip()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Modpack_" + Guid.NewGuid());
+        var modDir = Path.Combine(tempDir, "Game", "Mods", "Mod1");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(modDir, "Info.json"), """{ "Id": "Mod1", "Version": "1.0.0" }""");
+
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "Exported",
+                Mods = [new ProfileModEntry { ModId = "Mod1", IsActive = true, Version = "1.0.0" }]
+            };
+            var zipPath = Path.Combine(tempDir, "Exported.zip");
+            await _service.ExportProfileAsZipAsync(profile, Path.Combine(tempDir, "Game"), zipPath);
+
+            var read = _service.ReadModpackProfile(zipPath);
+
+            Assert.NotNull(read);
+            Assert.Equal("Exported", read.Name);
+            Assert.Equal("Mod1", Assert.Single(read.Mods).ModId);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Mod1/Info.json", """{ "Id": "Mod1", "Version": "1.0.0" }""")]
+    [InlineData("profile.json", """{ "Theme": "dark" }""")]
+    [InlineData("profile.json", "not json")]
+    public void ReadModpackProfile_ReturnsNullForOtherZips(string entryName, string content)
+    {
+        var zipPath = Path.Combine(Path.GetTempPath(), "NotModpack_" + Guid.NewGuid() + ".zip");
+        using (var archive = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry(entryName).Open()))
+            writer.Write(content);
+
+        try
+        {
+            Assert.Null(_service.ReadModpackProfile(zipPath));
+        }
+        finally
+        {
+            File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
+    public void ReadModpackProfile_ReturnsNullForAFileThatIsNotAZip()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "NotAZip_" + Guid.NewGuid() + ".zip");
+        File.WriteAllText(path, "plain text");
+
+        try
+        {
+            Assert.Null(_service.ReadModpackProfile(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

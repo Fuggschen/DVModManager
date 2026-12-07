@@ -18,6 +18,10 @@ public partial class ProfileViewModel : ViewModelBase
     [ObservableProperty] private ModProfile? _selectedProfile;
     [ObservableProperty] private string _newProfileName = "";
 
+    /// <summary>Name of the modpack being imported, shown as a pending row until it is saved.</summary>
+    [ObservableProperty] private string? _importingProfileName;
+    [ObservableProperty] private bool _isImporting;
+
     public bool Applied { get; private set; }
     public string? AppliedProfileName { get; private set; }
 
@@ -26,8 +30,9 @@ public partial class ProfileViewModel : ViewModelBase
     /// <summary>
     /// Imports a profile file and returns its name when the user wants it activated.
     /// Set by the caller before the dialog opens, so every import entry point behaves the same.
+    /// The second argument is called with the profile's final name once a long import starts.
     /// </summary>
-    public Func<string, Task<string?>>? ImportProfileFile { get; set; }
+    public Func<string, Action<string>, Task<string?>>? ImportProfileFile { get; set; }
 
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
         ISettingsService settings, ILocalizationService loc)
@@ -115,10 +120,20 @@ public partial class ProfileViewModel : ViewModelBase
 
         var path = await _dialogService.OpenFileAsync(
             _loc.GetString("dialog.import_profile"),
-            _loc.GetString("file.filter.json_profile"), ["json"]);
+            _loc.GetString("file.filter.profile_or_modpack"), ["json", "zip"]);
         if (path == null) return;
 
-        var toActivate = await ImportProfileFile(path);
+        string? toActivate;
+        IsImporting = true;
+        try
+        {
+            toActivate = await ImportProfileFile(path, name => ImportingProfileName = name);
+        }
+        finally
+        {
+            ImportingProfileName = null;
+            IsImporting = false;
+        }
         await LoadProfilesAsync(_profilesPath);
         if (toActivate == null) return;
 

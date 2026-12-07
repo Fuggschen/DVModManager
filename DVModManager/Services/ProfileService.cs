@@ -124,6 +124,35 @@ public class ProfileService : IProfileService
         return zipPath;
     }
 
+    public ModProfile? ReadModpackProfile(string zipPath)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            var entry = archive.Entries.FirstOrDefault(e =>
+                string.Equals(e.FullName, "profile.json", StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return null;
+
+            using var stream = entry.Open();
+            using var doc = JsonDocument.Parse(stream);
+            // Any JSON deserializes to a ModProfile with defaults, so check the shape the exporter
+            // writes; a mod that happens to ship a root profile.json still installs as a mod.
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty(nameof(ModProfile.Name), out var name)
+                || name.ValueKind != JsonValueKind.String
+                || !doc.RootElement.TryGetProperty(nameof(ModProfile.Mods), out var mods)
+                || mods.ValueKind != JsonValueKind.Array)
+                return null;
+
+            return doc.RootElement.Deserialize<ModProfile>(JsonOptions);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "{Path} is not a modpack", zipPath);
+            return null;
+        }
+    }
+
     public Task<bool> ProfileExistsAsync(string name, string profilesPath) =>
         Task.FromResult(File.Exists(GetProfileFilePath(name, profilesPath)));
 
