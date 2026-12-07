@@ -10,12 +10,36 @@ public interface IProfileService
     Task DeleteProfileAsync(string name, string profilesPath);
     Task<string> ExportProfileAsync(ModProfile profile, string destinationFilePath);
     Task<ModProfile> ImportProfileAsync(string sourceFilePath);
-    Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath);
+    /// <summary>
+    /// Writes <c>profile.json</c>, the mod folders under <c>mods/</c> when <paramref name="includeMods"/>,
+    /// and each mod's Settings.xml under <c>config/&lt;ModId&gt;/</c> when <paramref name="includeSettings"/>.
+    /// Settings come from the DVModProfiles snapshot of this profile where it has one, else from the
+    /// mod folder. Files <see cref="Helpers.ModLocalFiles.IsLocal"/> matches are never written under <c>mods/</c>.
+    /// </summary>
+    Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath,
+        bool includeMods = true, bool includeSettings = false);
     /// <summary>
     /// Returns the profile of a modpack written by <see cref="ExportProfileAsZipAsync"/>, or null
     /// when the file is not such a modpack (a plain mod archive, a corrupt zip, any other file).
     /// </summary>
     ModProfile? ReadModpackProfile(string zipPath);
+    /// <summary>True when the modpack bundles mod files under <c>mods/</c>.</summary>
+    bool ModpackBundlesMods(string zipPath);
+    /// <summary>
+    /// Reads the Settings.xml files of a modpack, keyed by the mod id as <paramref name="profile"/>
+    /// spells it. <c>config/&lt;ModId&gt;/</c> wins over <c>mods/&lt;ModId&gt;/</c>, which older packs used.
+    /// Ids that are unsafe as folder names or not listed in the profile are dropped.
+    /// </summary>
+    IReadOnlyDictionary<string, byte[]> ReadModpackSettings(string zipPath, ModProfile profile);
+    /// <summary>Returns the ids in <paramref name="modIds"/> whose installed mod folder already has a Settings.xml.</summary>
+    IReadOnlyList<string> FindExistingSettings(IEnumerable<string> modIds, IReadOnlyDictionary<string, string> modFolders);
+    /// <summary>
+    /// Writes each Settings.xml into the folder <paramref name="modFolders"/> maps its id to. An existing
+    /// file is only replaced for ids in <paramref name="overwrite"/>, after a copy is kept as
+    /// <c>Settings.xml.bak-&lt;yyyyMMdd-HHmmss&gt;</c> next to it.
+    /// </summary>
+    ModSettingsWriteResult WriteModSettings(IReadOnlyDictionary<string, byte[]> settings,
+        IReadOnlyDictionary<string, string> modFolders, IReadOnlySet<string> overwrite);
     /// <summary>True when a profile with this name is stored, compared by its sanitized file name.</summary>
     Task<bool> ProfileExistsAsync(string name, string profilesPath);
     /// <summary>Returns a profile name that doesn't collide with existing files, appending (2), (3) etc. as needed.</summary>
@@ -31,3 +55,13 @@ public record ProfileDiff(
     IReadOnlyList<(string ModId, string FromVersion, string ToVersion)> ToRollback,
     IReadOnlyList<ProfileModEntry> ToDownload,
     IReadOnlyList<ProfileModEntry> ToRedownload);
+
+/// <param name="Written">Ids whose Settings.xml was written, including replaced ones.</param>
+/// <param name="Kept">Ids whose existing Settings.xml was left alone.</param>
+/// <param name="NotInstalled">Ids without an installed mod folder to write into.</param>
+/// <param name="Failed">Ids whose file could not be written.</param>
+public record ModSettingsWriteResult(
+    IReadOnlyList<string> Written,
+    IReadOnlyList<string> Kept,
+    IReadOnlyList<string> NotInstalled,
+    IReadOnlyList<string> Failed);

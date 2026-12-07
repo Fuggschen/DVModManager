@@ -59,13 +59,31 @@ public static class ModPlaceholder
 
     /// <summary>
     /// Deletes the placeholder file of <paramref name="folder"/>, then the folder
-    /// itself if nothing else is left in it.
+    /// itself if nothing else is left in it. Without a real Info.json next to it, the
+    /// Settings.xml a modpack import left there (and its backups) goes too: it has no
+    /// mod to configure, and keeping it would leave an orphan folder behind.
     /// </summary>
     public static void Remove(string folder)
     {
         var path = Path.Combine(folder, FileName);
         if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(folder) && InfoJsonLocator.Locate(folder) == null)
+        {
+            foreach (var file in Directory.EnumerateFiles(folder).ToList())
+                if (ModLocalFiles.IsLocal("", Path.GetFileName(file))) File.Delete(file);
+        }
         if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
             Directory.Delete(folder);
+    }
+
+    /// <summary>
+    /// Moves the Settings.xml of a placeholder folder to <paramref name="installedFolder"/>, for a
+    /// mod that was installed under another folder name. A Settings.xml already there wins.
+    /// </summary>
+    public static void MoveSettingsTo(string placeholderFolder, string installedFolder)
+    {
+        var source = Path.Combine(placeholderFolder, ModLocalFiles.SettingsFileName);
+        var target = Path.Combine(installedFolder, ModLocalFiles.SettingsFileName);
+        if (File.Exists(source) && !File.Exists(target)) File.Move(source, target);
     }
 }

@@ -84,11 +84,11 @@ public partial class ProfileViewModel : ViewModelBase
         if (SelectedProfile == null) return;
 
         var exportTitle = _loc.GetString("export.choose_format.title");
-        var choice = await _dialogService.ShowExportOptionsAsync(exportTitle);
+        var (choice, includeSettings) = await _dialogService.ShowExportOptionsAsync(exportTitle);
 
         if (choice == ExportOption.Cancel) return;
 
-        if (choice == ExportOption.Json)
+        if (choice == ExportOption.Json && !includeSettings)
         {
             var path = await _dialogService.SaveFileAsync(exportTitle,
                 _loc.GetString("file.filter.json_profile"), ["json"], SelectedProfile.Name + ".json");
@@ -97,20 +97,25 @@ public partial class ProfileViewModel : ViewModelBase
             return;
         }
 
-        // ZIP
-        var confirmed = await _dialogService.ConfirmAsync(
-            _loc.GetString("export.zip_warning.title"),
-            _loc.GetString("export.zip_warning.message"));
-        if (!confirmed) return;
+        // ZIP: a full modpack, or a JSON export that carries settings (profile.json + config/ only).
+        var includeMods = choice == ExportOption.Zip;
+        if (includeMods)
+        {
+            var confirmed = await _dialogService.ConfirmAsync(
+                _loc.GetString("export.zip_warning.title"),
+                _loc.GetString("export.zip_warning.message"));
+            if (!confirmed) return;
+        }
 
         var gamePath = _settings.Settings.GamePath;
         if (string.IsNullOrEmpty(gamePath)) return;
 
         var zipPath = await _dialogService.SaveFileAsync(exportTitle,
-            _loc.GetString("file.filter.zip_modpack"), ["zip"], SelectedProfile.Name + ".zip");
+            _loc.GetString(includeMods ? "file.filter.zip_modpack" : "file.filter.zip_profile_settings"),
+            ["zip"], SelectedProfile.Name + ".zip");
         if (zipPath == null) return;
 
-        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath);
+        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath, includeMods, includeSettings);
     }
 
     [RelayCommand]

@@ -322,4 +322,233 @@ public class ProfileServiceTests
             File.Delete(path);
         }
     }
+
+    private static string NewTempDir(string prefix)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void CreateMod(string modsDir, string modId, string? settings = null)
+    {
+        var dir = Path.Combine(modsDir, modId);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "Info.json"), $$"""{ "Id": "{{modId}}", "Version": "1.0.0" }""");
+        if (settings != null) File.WriteAllText(Path.Combine(dir, "Settings.xml"), settings);
+    }
+
+    private static Dictionary<string, string> ReadZip(string zipPath)
+    {
+        using var archive = System.IO.Compression.ZipFile.OpenRead(zipPath);
+        return archive.Entries.ToDictionary(e => e.FullName, e =>
+        {
+            using var reader = new StreamReader(e.Open());
+            return reader.ReadToEnd();
+        });
+    }
+
+    [Fact]
+    public async Task ExportProfileAsZipAsync_WithSettings_PrefersTheCompanionSnapshotOverTheModFolder()
+    {
+        var tempDir = NewTempDir("ExportSettings_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        var modsDir = Path.Combine(gamePath, "Mods");
+        CreateMod(modsDir, "Mod1", "live1");
+        File.WriteAllText(Path.Combine(modsDir, "Mod1", "Settings.xml.bak-20260101-000000"), "old backup");
+        CreateMod(Path.Combine(gamePath, "Mods.inactive"), "Mod2", "live2");
+        CreateMod(modsDir, "Mod3");
+        var snapshotDir = Path.Combine(modsDir, "DVModProfiles", "profiles");
+        Directory.CreateDirectory(snapshotDir);
+        File.WriteAllText(Path.Combine(snapshotDir, "My_Profile.json"),
+            """{ "Name": "My:Profile", "Settings": { "Mod1": "snapshot1" } }""");
+        CreateMod(modsDir, "DVModProfiles");
+        File.WriteAllText(Path.Combine(modsDir, "DVModProfiles", "associations.json"), "{}");
+
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "My:Profile",
+                Mods =
+                [
+                    new ProfileModEntry { ModId = "Mod1", IsActive = true },
+                    new ProfileModEntry { ModId = "Mod2", IsActive = false },
+                    new ProfileModEntry { ModId = "Mod3", IsActive = true },
+                    new ProfileModEntry { ModId = "DVModProfiles", IsActive = true }
+                ]
+            };
+            var zipPath = Path.Combine(tempDir, "out.zip");
+            File.WriteAllText(zipPath, "an earlier export the save dialog agreed to replace");
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath, includeMods: true, includeSettings: true);
+
+            var entries = ReadZip(zipPath);
+            Assert.Equal("snapshot1", entries["config/Mod1/Settings.xml"]);
+            Assert.Equal("live2", entries["config/Mod2/Settings.xml"]);
+            Assert.DoesNotContain("config/Mod3/Settings.xml", entries.Keys);
+            Assert.Contains("mods/Mod1/Info.json", entries.Keys);
+            Assert.DoesNotContain(entries.Keys, k => k.StartsWith("mods/") && k.Contains("Settings.xml"));
+            // The companion's snapshots and save associations stay with this install.
+            Assert.Contains("mods/DVModProfiles/Info.json", entries.Keys);
+            Assert.DoesNotContain(entries.Keys, k => k.StartsWith("mods/DVModProfiles/profiles/"));
+            Assert.DoesNotContain("mods/DVModProfiles/associations.json", entries.Keys);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportProfileAsZipAsync_WithoutSettings_LeavesEverySettingsFileOut()
+    {
+        var tempDir = NewTempDir("ExportNoSettings_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Mod1", "live1");
+
+        try
+        {
+            var profile = new ModProfile { Name = "P", Mods = [new ProfileModEntry { ModId = "Mod1", IsActive = true }] };
+            var zipPath = Path.Combine(tempDir, "out.zip");
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath);
+
+            var entries = ReadZip(zipPath);
+            Assert.Contains("mods/Mod1/Info.json", entries.Keys);
+            Assert.DoesNotContain(entries.Keys, k => k.Contains("Settings.xml"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportProfileAsZipAsync_SettingsOnly_StillImportsAsAProfile()
+    {
+        var tempDir = NewTempDir("ExportSettingsOnly_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Mod1", "live1");
+
+        try
+        {
+            var profile = new ModProfile { Name = "P", Mods = [new ProfileModEntry { ModId = "Mod1", IsActive = true }] };
+            var zipPath = Path.Combine(tempDir, "out.zip");
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath, includeMods: false, includeSettings: true);
+
+            Assert.Equal(["config/Mod1/Settings.xml", "profile.json"], ReadZip(zipPath).Keys.Order());
+            Assert.NotNull(_service.ReadModpackProfile(zipPath));
+            Assert.False(_service.ModpackBundlesMods(zipPath));
+            Assert.Equal("live1", System.Text.Encoding.UTF8.GetString(
+                _service.ReadModpackSettings(zipPath, profile)["Mod1"]));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ReadModpackSettings_PrefersConfigAndDropsUnlistedUnsafeOrNestedEntries()
+    {
+        var zipPath = Path.Combine(Path.GetTempPath(), "PackSettings_" + Guid.NewGuid() + ".zip");
+        using (var archive = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            foreach (var (name, content) in new[]
+                     {
+                         ("config/Mod1/Settings.xml", "config1"),
+                         ("mods/Mod1/Settings.xml", "bundled1"),
+                         ("mods/mod2/Settings.xml", "bundled2"),
+                         ("mods/Mod3/Sub/Settings.xml", "nested3"),
+                         ("config/Unlisted/Settings.xml", "unlisted"),
+                         ("config/../Settings.xml", "escape")
+                     })
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+        }
+
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "P",
+                Mods =
+                [
+                    new ProfileModEntry { ModId = "Mod1" },
+                    new ProfileModEntry { ModId = "Mod2" },
+                    new ProfileModEntry { ModId = "Mod3" },
+                    new ProfileModEntry { ModId = ".." }
+                ]
+            };
+
+            var settings = _service.ReadModpackSettings(zipPath, profile);
+
+            Assert.Equal(["Mod1", "Mod2"], settings.Keys.Order());
+            Assert.Equal("config1", System.Text.Encoding.UTF8.GetString(settings["Mod1"]));
+            Assert.Equal("bundled2", System.Text.Encoding.UTF8.GetString(settings["Mod2"]));
+        }
+        finally
+        {
+            File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
+    public void WriteModSettings_ReplacesOnlyTickedFilesAndBacksThemUp()
+    {
+        var tempDir = NewTempDir("WriteSettings_");
+        var ticked = Path.Combine(tempDir, "Ticked");
+        var unticked = Path.Combine(tempDir, "Unticked");
+        var fresh = Path.Combine(tempDir, "Fresh");
+        CreateMod(tempDir, "Ticked", "mine-ticked");
+        CreateMod(tempDir, "Unticked", "mine-unticked");
+        CreateMod(tempDir, "Fresh");
+
+        try
+        {
+            byte[] Pack(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+            var settings = new Dictionary<string, byte[]>
+            {
+                ["Ticked"] = Pack("pack-ticked"),
+                ["Unticked"] = Pack("pack-unticked"),
+                ["Fresh"] = Pack("pack-fresh"),
+                ["Missing"] = Pack("pack-missing")
+            };
+            var folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Ticked"] = ticked, ["Unticked"] = unticked, ["Fresh"] = fresh
+            };
+
+            Assert.Equal(["Ticked", "Unticked"], _service.FindExistingSettings(settings.Keys, folders).Order());
+
+            var result = _service.WriteModSettings(settings, folders,
+                new HashSet<string>(["ticked"], StringComparer.OrdinalIgnoreCase));
+
+            Assert.Equal(["Fresh", "Ticked"], result.Written.Order());
+            Assert.Equal(["Unticked"], result.Kept);
+            Assert.Equal(["Missing"], result.NotInstalled);
+            Assert.Empty(result.Failed);
+
+            Assert.Equal("pack-ticked", File.ReadAllText(Path.Combine(ticked, "Settings.xml")));
+            var backup = Assert.Single(Directory.GetFiles(ticked, "Settings.xml.bak-*"));
+            Assert.Matches(@"Settings\.xml\.bak-\d{8}-\d{6}$", backup);
+            Assert.Equal("mine-ticked", File.ReadAllText(backup));
+
+            Assert.Equal("mine-unticked", File.ReadAllText(Path.Combine(unticked, "Settings.xml")));
+            Assert.Empty(Directory.GetFiles(unticked, "Settings.xml.bak-*"));
+            Assert.Equal("pack-fresh", File.ReadAllText(Path.Combine(fresh, "Settings.xml")));
+            Assert.Empty(Directory.GetFiles(fresh, "Settings.xml.bak-*"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Default", "Default.json")]
+    [InlineData("a:b/c\\d?", "a_b_c_d_.json")]
+    public void CompanionSnapshotFileName_ReplacesCharactersWindowsForbids(string profileName, string expected) =>
+        Assert.Equal(expected, ProfileService.CompanionSnapshotFileName(profileName));
 }

@@ -5,6 +5,9 @@ namespace DVModManager.Services;
 
 public enum ExportOption { Json, Zip, Cancel }
 
+/// <param name="IncludeSettings">Whether each mod's Settings.xml goes into the export.</param>
+public record ExportChoice(ExportOption Option, bool IncludeSettings);
+
 public enum ImportConflictChoice { Overwrite, SaveAsNew, Cancel }
 
 public interface IDialogService
@@ -19,8 +22,13 @@ public interface IDialogService
     Task<bool> ConfirmAsync(string title, string message, string confirmLabel, string cancelLabel);
     /// <summary>Shows a list of failed downloads with "Open on Nexus" and "Cancel" buttons. Returns true if the user chose "Open on Nexus".</summary>
     Task<bool> ShowFailedDownloadsAsync(string title, IReadOnlyList<(string ModId, string? HomePageUrl)> failedMods);
-    /// <summary>Shows export format choice: JSON, ZIP, or Cancel.</summary>
-    Task<ExportOption> ShowExportOptionsAsync(string title);
+    /// <summary>Shows export format choice (JSON, ZIP, or Cancel) and whether to include mod settings.</summary>
+    Task<ExportChoice> ShowExportOptionsAsync(string title);
+    /// <summary>
+    /// Lists installed mods whose settings a modpack would replace, one checkbox each, all unticked.
+    /// Returns the ids the user ticked, or null if the import was cancelled.
+    /// </summary>
+    Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods);
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
     /// <summary>

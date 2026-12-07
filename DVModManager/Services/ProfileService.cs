@@ -10,6 +10,10 @@ public class ProfileService : IProfileService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    private const string SettingsFileName = ModLocalFiles.SettingsFileName;
+    private const string ConfigFolder = "config";
+    private static readonly char[] WindowsInvalidFileNameChars = ['"', '<', '>', '|', ':', '*', '?', '\\', '/'];
+
     private readonly ILogger<ProfileService> _logger;
 
     public ProfileService(ILogger<ProfileService> logger) => _logger = logger;
@@ -83,11 +87,14 @@ public class ProfileService : IProfileService
             ?? throw new InvalidDataException("File is not a valid profile.");
     }
 
-    public async Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath)
+    public async Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath,
+        bool includeMods = true, bool includeSettings = false)
     {
         await Task.Run(() =>
         {
-            using var archive = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create);
+            // FileMode.Create: the save dialog already confirmed replacing an existing file.
+            using var zipStream = new FileStream(zipPath, FileMode.Create);
+            using var archive = new ZipArchive(zipStream, ZipArchiveMode.Create);
 
             // Add profile.json at root
             var profileEntry = archive.CreateEntry("profile.json");
@@ -97,32 +104,132 @@ public class ProfileService : IProfileService
                 entryStream.Write(json, 0, json.Length);
             }
 
-            // Add mod files under mods/<ModId>/
-            foreach (var mod in profile.Mods)
+            if (includeMods)
             {
-                var activePath   = Path.Combine(gamePath, "Mods",          mod.ModId);
-                var inactivePath = Path.Combine(gamePath, "Mods.inactive", mod.ModId);
-                var modFolder    = Directory.Exists(activePath)   ? activePath
-                                 : Directory.Exists(inactivePath) ? inactivePath
-                                 : null;
-                if (modFolder == null) continue;
-
-                // A placeholder has no mod files; profile.json already carries its id and links.
-                if (InfoJsonLocator.Locate(modFolder) == null
-                    && ModPlaceholder.Locate(modFolder) != null) continue;
-
-                foreach (var file in Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories))
+                // Add mod files under mods/<ModId>/
+                foreach (var mod in profile.Mods)
                 {
-                    var relative = Path.GetRelativePath(modFolder, file)
-                                       .Replace('\\', '/');
-                    var entryName = $"mods/{mod.ModId}/{relative}";
-                    archive.CreateEntryFromFile(file, entryName,
-                        System.IO.Compression.CompressionLevel.Fastest);
+                    var modFolder = FindModFolder(gamePath, mod.ModId);
+                    if (modFolder == null) continue;
+
+                    // A placeholder has no mod files; profile.json already carries its id and links.
+                    if (InfoJsonLocator.Locate(modFolder) == null
+                        && ModPlaceholder.Locate(modFolder) != null) continue;
+
+                    foreach (var file in Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories))
+                    {
+                        var relative = Path.GetRelativePath(modFolder, file)
+                                           .Replace('\\', '/');
+                        // Settings only travel in config/, and only when the user asked for them.
+                        if (ModLocalFiles.IsLocal(mod.ModId, relative)) continue;
+                        var entryName = $"mods/{mod.ModId}/{relative}";
+                        archive.CreateEntryFromFile(file, entryName,
+                            System.IO.Compression.CompressionLevel.Fastest);
+                    }
+                }
+            }
+
+            if (includeSettings)
+            {
+                foreach (var (modId, content) in CollectExportSettings(profile, gamePath))
+                {
+                    using var stream = archive.CreateEntry($"{ConfigFolder}/{modId}/{SettingsFileName}").Open();
+                    stream.Write(content, 0, content.Length);
                 }
             }
         });
         return zipPath;
     }
+
+    /// <summary>
+    /// Settings.xml content per profile mod: the DVModProfiles snapshot of this profile where it has
+    /// one, else the file in the mod folder. Mods with neither are left out.
+    /// </summary>
+    internal Dictionary<string, byte[]> CollectExportSettings(ModProfile profile, string gamePath)
+    {
+        var snapshot = ReadCompanionSnapshot(gamePath, profile.Name);
+        var result = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in profile.Mods)
+        {
+            if (!PathSafety.IsValidModId(mod.ModId) || result.ContainsKey(mod.ModId)) continue;
+
+            if (snapshot.TryGetValue(mod.ModId, out var xml))
+            {
+                result[mod.ModId] = System.Text.Encoding.UTF8.GetBytes(xml);
+                continue;
+            }
+
+            var modFolder = FindModFolder(gamePath, mod.ModId);
+            var file = modFolder == null ? null : Path.Combine(modFolder, SettingsFileName);
+            if (file == null || !File.Exists(file)) continue;
+            try
+            {
+                result[mod.ModId] = File.ReadAllBytes(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Skipping unreadable settings {Path}", file);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Reads the mod settings DVModProfiles stored for <paramref name="profileName"/> in its local
+    /// storage. A companion using Steam Cloud keeps them out of reach, which reads as no snapshot.
+    /// </summary>
+    private Dictionary<string, string> ReadCompanionSnapshot(string gamePath, string profileName)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var companionFolder = FindModFolder(gamePath, ModLocalFiles.CompanionModId);
+        if (companionFolder == null) return result;
+
+        var path = Path.Combine(companionFolder, "profiles", CompanionSnapshotFileName(profileName));
+        if (!File.Exists(path)) return result;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            // Written by Newtonsoft from ProfileSettings: { "Name": ..., "Settings": { "<ModId>": "<xml>" } }
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("Settings", out var settings)
+                && settings.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var entry in settings.EnumerateObject())
+                    if (entry.Value.ValueKind == JsonValueKind.String)
+                        result[entry.Name] = entry.Value.GetString()!;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Ignoring unreadable DVModProfiles snapshot {Path}", path);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The snapshot file name DVModProfiles' SettingsStore uses. It replaces the characters Windows
+    /// forbids in file names, since the game runs as a Windows build (also under Proton); the host's
+    /// own set is far smaller on Linux.
+    /// </summary>
+    internal static string CompanionSnapshotFileName(string profileName)
+    {
+        var chars = profileName.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+            if (chars[i] < 32 || WindowsInvalidFileNameChars.Contains(chars[i]))
+                chars[i] = '_';
+        return new string(chars) + ".json";
+    }
+
+    private static string? FindModFolder(string gamePath, string modId)
+    {
+        var activePath   = Path.Combine(gamePath, "Mods",          modId);
+        var inactivePath = Path.Combine(gamePath, "Mods.inactive", modId);
+        return Directory.Exists(activePath)   ? activePath
+             : Directory.Exists(inactivePath) ? inactivePath
+             : null;
+    }
+
 
     public ModProfile? ReadModpackProfile(string zipPath)
     {
@@ -151,6 +258,106 @@ public class ProfileService : IProfileService
             _logger.LogDebug(ex, "{Path} is not a modpack", zipPath);
             return null;
         }
+    }
+
+    public bool ModpackBundlesMods(string zipPath)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        return archive.Entries.Any(e => e.FullName.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public IReadOnlyDictionary<string, byte[]> ReadModpackSettings(string zipPath, ModProfile profile)
+    {
+        var profileIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in profile.Mods)
+            if (PathSafety.IsValidModId(mod.ModId))
+                profileIds.TryAdd(mod.ModId, mod.ModId);
+
+        var fromConfig = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var fromMods = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            // Only <folder>/<ModId>/Settings.xml; a mod's nested Settings.xml is not UMM's.
+            var parts = entry.FullName.Split('/');
+            if (parts.Length != 3
+                || !parts[2].Equals(SettingsFileName, StringComparison.OrdinalIgnoreCase)
+                || !profileIds.TryGetValue(parts[1], out var modId))
+                continue;
+
+            var target = parts[0].Equals(ConfigFolder, StringComparison.OrdinalIgnoreCase) ? fromConfig
+                       : parts[0].Equals("mods", StringComparison.OrdinalIgnoreCase) ? fromMods
+                       : null;
+            if (target == null) continue;
+
+            using var stream = entry.Open();
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            target[modId] = buffer.ToArray();
+        }
+
+        foreach (var (modId, content) in fromMods)
+            fromConfig.TryAdd(modId, content);
+        return fromConfig;
+    }
+
+    public IReadOnlyList<string> FindExistingSettings(IEnumerable<string> modIds,
+        IReadOnlyDictionary<string, string> modFolders) =>
+        modIds
+            .Where(id => modFolders.TryGetValue(id, out var folder)
+                         && File.Exists(Path.Combine(folder, SettingsFileName)))
+            .ToList();
+
+    public ModSettingsWriteResult WriteModSettings(IReadOnlyDictionary<string, byte[]> settings,
+        IReadOnlyDictionary<string, string> modFolders, IReadOnlySet<string> overwrite)
+    {
+        var written = new List<string>();
+        var kept = new List<string>();
+        var notInstalled = new List<string>();
+        var failed = new List<string>();
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+
+        foreach (var (modId, content) in settings)
+        {
+            if (!modFolders.TryGetValue(modId, out var folder))
+            {
+                notInstalled.Add(modId);
+                continue;
+            }
+
+            var file = Path.Combine(folder, SettingsFileName);
+            try
+            {
+                if (File.Exists(file))
+                {
+                    if (!overwrite.Contains(modId))
+                    {
+                        kept.Add(modId);
+                        continue;
+                    }
+                    File.Copy(file, GetBackupPath(file, stamp));
+                }
+                File.WriteAllBytes(file, content);
+                written.Add(modId);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Writing settings {Path} failed", file);
+                failed.Add(modId);
+            }
+        }
+
+        return new ModSettingsWriteResult(written, kept, notInstalled, failed);
+    }
+
+    private static string GetBackupPath(string settingsFile, string stamp)
+    {
+        var candidate = $"{settingsFile}.bak-{stamp}";
+        var n = 1;
+        while (File.Exists(candidate))
+            candidate = $"{settingsFile}.bak-{stamp}-{n++}";
+        return candidate;
     }
 
     public Task<bool> ProfileExistsAsync(string name, string profilesPath) =>

@@ -702,4 +702,54 @@ public class ModInstallServiceTests : IDisposable
             if (Directory.Exists(tempStoragePath)) Directory.Delete(tempStoragePath, true);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Install_IntoAPlaceholderKeepsTheImportedSettings(bool fromArchive)
+    {
+        var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var tempStoragePath = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var tempZip = Path.Combine(Path.GetTempPath(), "TestMod_" + Guid.NewGuid() + ".zip");
+        var tempSourceDir = Path.Combine(Path.GetTempPath(), "Source_" + Guid.NewGuid());
+        var modsDir = Path.Combine(tempGamePath, "Mods");
+        var placeholderDir = Path.Combine(modsDir, "PlacedMod");
+
+        try
+        {
+            Assert.True(await DVModManager.Helpers.ModPlaceholder.CreateAsync(modsDir,
+                new ProfileModEntry { ModId = "PlacedMod", IsActive = true }));
+            File.WriteAllText(Path.Combine(placeholderDir, "Settings.xml"), "<Settings>imported</Settings>");
+
+            Directory.CreateDirectory(tempSourceDir);
+            File.WriteAllText(Path.Combine(tempSourceDir, "Info.json"),
+                """{"Id": "PlacedMod", "Version": "1.0.0"}""");
+            File.WriteAllText(Path.Combine(tempSourceDir, "PlacedMod.dll"), "dll");
+
+            if (fromArchive)
+            {
+                ZipFile.CreateFromDirectory(tempSourceDir, tempZip);
+                Assert.Single(await _service.InstallFromArchiveAsync(tempZip, tempGamePath, tempStoragePath));
+            }
+            else
+            {
+                Assert.NotNull(await _service.InstallFromFolderAsync(tempSourceDir, tempGamePath, tempStoragePath));
+            }
+
+            // The next scan drops the placeholder file; the settings stay with the real mod.
+            var discovery = new ModDiscoveryService(NullLogger<ModDiscoveryService>.Instance);
+            var mod = Assert.Single(await discovery.ScanAllModsAsync(tempGamePath));
+            Assert.False(mod.IsPlaceholder);
+            Assert.Equal(placeholderDir, mod.FolderPath);
+            Assert.Equal("<Settings>imported</Settings>", File.ReadAllText(Path.Combine(placeholderDir, "Settings.xml")));
+            Assert.False(File.Exists(Path.Combine(placeholderDir, DVModManager.Helpers.ModPlaceholder.FileName)));
+        }
+        finally
+        {
+            if (File.Exists(tempZip)) File.Delete(tempZip);
+            if (Directory.Exists(tempSourceDir)) Directory.Delete(tempSourceDir, true);
+            if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
+            if (Directory.Exists(tempStoragePath)) Directory.Delete(tempStoragePath, true);
+        }
+    }
 }

@@ -148,17 +148,19 @@ public sealed class ModDiscoveryService : IModDiscoveryService
     private void RemoveReplacedPlaceholders(List<ModInfo> mods)
     {
         // Folders without Info.json fall back to their folder name as id; they are not a real install.
-        var installedIds = mods.Where(m => !m.IsPlaceholder && m.HasMetadata)
-            .Select(m => m.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var installedFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in mods.Where(m => !m.IsPlaceholder && m.HasMetadata))
+            installedFolders.TryAdd(m.Id, m.FolderPath);
 
         foreach (var mod in mods.ToList())
         {
             if (!mod.IsPlaceholder && ModPlaceholder.Locate(mod.FolderPath) == null) continue;
-            if (mod.IsPlaceholder && !installedIds.Contains(mod.Id)) continue;
+            if (mod.IsPlaceholder && !installedFolders.ContainsKey(mod.Id)) continue;
 
             try
             {
+                // Settings imported into the placeholder belong to the mod that replaced it.
+                if (mod.IsPlaceholder) ModPlaceholder.MoveSettingsTo(mod.FolderPath, installedFolders[mod.Id]);
                 ModPlaceholder.Remove(mod.FolderPath);
                 if (mod.IsPlaceholder) mods.Remove(mod);
                 _logger.LogInformation("Removed placeholder for installed mod {Id}", mod.Id);

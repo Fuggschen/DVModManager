@@ -1678,19 +1678,9 @@ public partial class MainWindowViewModel : ViewModelBase
         var modsDir = Path.Combine(gamePath, "Mods");
         foreach (var entry in profile.Mods.Where(e => e.IsActive && !present.Contains(e.ModId)))
         {
-            var withNexusId = new ProfileModEntry
-            {
-                ModId         = entry.ModId,
-                DisplayName   = entry.DisplayName,
-                Version       = entry.Version,
-                IsActive      = entry.IsActive,
-                RepositoryUrl = entry.RepositoryUrl,
-                HomePageUrl   = entry.HomePageUrl,
-                NexusModId    = entry.NexusModId ?? NexusLinks.TryParseModId(entry.HomePageUrl)
-            };
             try
             {
-                if (await ModPlaceholder.CreateAsync(modsDir, withNexusId)) changed = true;
+                if (await ModPlaceholder.CreateAsync(modsDir, PlaceholderEntry(entry))) changed = true;
             }
             catch (Exception ex)
             {
@@ -1699,6 +1689,18 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         return changed;
     }
+
+    /// <summary>The profile entry a placeholder stores, with the Nexus id filled in from the homepage link.</summary>
+    private static ProfileModEntry PlaceholderEntry(ProfileModEntry entry) => new()
+    {
+        ModId         = entry.ModId,
+        DisplayName   = entry.DisplayName,
+        Version       = entry.Version,
+        IsActive      = entry.IsActive,
+        RepositoryUrl = entry.RepositoryUrl,
+        HomePageUrl   = entry.HomePageUrl,
+        NexusModId    = entry.NexusModId ?? NexusLinks.TryParseModId(entry.HomePageUrl)
+    };
 
     private static string EntryName(ProfileModEntry entry) =>
         string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.ModId : entry.DisplayName;
@@ -2031,7 +2033,9 @@ public partial class MainWindowViewModel : ViewModelBase
             return null;
         }
 
-        if (!await _dialogService.ConfirmAsync(
+        // A profile exported with settings only carries no mod files to warn about.
+        if (_profileService.ModpackBundlesMods(zipPath)
+            && !await _dialogService.ConfirmAsync(
                 _localization.GetString("import.modpack.title"),
                 _localization.GetString("import.modpack.security_warning")))
             return null;
@@ -2039,6 +2043,35 @@ public partial class MainWindowViewModel : ViewModelBase
         var overwritesActive = await ResolveImportNameAsync(imported);
         if (overwritesActive == null) return null;
 
+        IReadOnlyDictionary<string, byte[]> packSettings;
+        try
+        {
+            packSettings = _profileService.ReadModpackSettings(zipPath, imported);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Reading mod settings from {Path} failed", zipPath);
+            await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"), ex.Message);
+            return null;
+        }
+        IReadOnlySet<string> overwriteSettings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (packSettings.Count > 0)
+        {
+            var installed = InstalledModsById(await _modDiscovery.ScanAllModsAsync(gamePath));
+            var existing = _profileService.FindExistingSettings(packSettings.Keys,
+                installed.ToDictionary(p => p.Key, p => p.Value.FolderPath, StringComparer.OrdinalIgnoreCase));
+            if (existing.Count > 0)
+            {
+                var chosen = await _dialogService.ShowSettingsOverwriteAsync(existing
+                    .Select(id => (ModId: id, DisplayName: installed[id].EffectiveDisplayName))
+                    .OrderBy(m => m.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList());
+                if (chosen == null) return null;
+                overwriteSettings = chosen;
+            }
+        }
+
+        ModSettingsWriteResult? settingsResult = null;
         onImportStarted?.Invoke(imported.Name);
         SetBusy(_localization.GetString("import.modpack.title") + "…");
         try
@@ -2060,12 +2093,26 @@ public partial class MainWindowViewModel : ViewModelBase
                     {
                         if (!keptIds.Contains(Path.GetFileName(modFolder)))
                             continue;
+                        // Installing would replace the user's own copies of these files. The pack's
+                        // Settings.xml was read above and is written below by the same rule as config/.
+                        ModLocalFiles.DeleteFrom(modFolder, Path.GetFileName(modFolder));
                         await _modInstall.InstallFromFolderAsync(
                             modFolder,
                             gamePath,
                             _settings.Settings.StoragePath,
                             activate: false);
                     }
+                }
+
+                if (packSettings.Count > 0)
+                {
+                    var scanned = await _modDiscovery.ScanAllModsAsync(gamePath);
+                    var folders = InstalledModsById(scanned)
+                        .ToDictionary(p => p.Key, p => p.Value.FolderPath, StringComparer.OrdinalIgnoreCase);
+                    var overwrite = new HashSet<string>(overwriteSettings, StringComparer.OrdinalIgnoreCase);
+                    await AddPlaceholderFoldersAsync(imported, packSettings.Keys, scanned, gamePath, folders, overwrite);
+                    settingsResult = await Task.Run(() =>
+                        _profileService.WriteModSettings(packSettings, folders, overwrite));
                 }
 
                 await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
@@ -2090,8 +2137,70 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         ClearBusy();
 
+        if (settingsResult is { } r && (r.NotInstalled.Count > 0 || r.Failed.Count > 0))
+        {
+            var lines = new List<string>();
+            if (r.NotInstalled.Count > 0)
+                lines.Add(_localization.GetString("import.settings.not_installed", string.Join(", ", r.NotInstalled)));
+            if (r.Failed.Count > 0)
+                lines.Add(_localization.GetString("import.settings.failed", string.Join(", ", r.Failed)));
+            await _dialogService.ShowMessageAsync(_localization.GetString("import.settings.title"),
+                string.Join("\n\n", lines));
+        }
+
         if (overwritesActive.Value) await ForgetActiveProfileAsync();
         return await AskActivateImportedAsync(imported.Name) ? imported.Name : null;
+    }
+
+    /// <summary>
+    /// Maps each pack setting of an active profile mod that is still not installed to its placeholder
+    /// folder in <c>Mods/</c>, creating the placeholder the way applying the profile would. The real mod
+    /// later installs into that folder and keeps the Settings.xml. A placeholder's Settings.xml came
+    /// from an earlier import rather than from the user, so it is replaced without asking.
+    /// </summary>
+    private async Task AddPlaceholderFoldersAsync(ModProfile profile, IEnumerable<string> modIds,
+        IReadOnlyList<ModInfo> scanned, string gamePath, Dictionary<string, string> folders, HashSet<string> overwrite)
+    {
+        var modsDir = Path.Combine(gamePath, "Mods");
+        foreach (var modId in modIds.Where(id => !folders.ContainsKey(id)).ToList())
+        {
+            var entry = profile.Mods.FirstOrDefault(e =>
+                e.IsActive && string.Equals(e.ModId, modId, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) continue;
+
+            var folder = scanned.FirstOrDefault(m =>
+                m.IsPlaceholder && string.Equals(m.Id, modId, StringComparison.OrdinalIgnoreCase))?.FolderPath;
+            if (folder == null)
+            {
+                try
+                {
+                    if (await ModPlaceholder.CreateAsync(modsDir, PlaceholderEntry(entry)))
+                        folder = PathSafety.SafeCombine(modsDir, entry.ModId);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not create placeholder for {ModId}", entry.ModId);
+                }
+            }
+            // Reported as not installed when no placeholder could be made.
+            if (folder == null) continue;
+
+            folders[modId] = folder;
+            overwrite.Add(modId);
+        }
+    }
+
+    /// <summary>
+    /// Installed mods by id, for finding where a mod's Settings.xml lives. The first scan hit wins,
+    /// which is the active copy when a mod sits in both Mods and Mods.inactive, as installs resolve it.
+    /// </summary>
+    private static Dictionary<string, ModInfo> InstalledModsById(IReadOnlyList<ModInfo> mods)
+    {
+        var byId = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in mods)
+            if (mod.HasMetadata && !mod.IsPlaceholder && !string.IsNullOrEmpty(mod.Id))
+                byId.TryAdd(mod.Id, mod);
+        return byId;
     }
 
     /// <summary>

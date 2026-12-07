@@ -26,7 +26,8 @@ public class SettingsViewModelTests : IDisposable
         public Task<string?> OpenFileAsync(string title, string filterName, string[] extensions) => Task.FromResult<string?>(null);
         public Task<IReadOnlyList<string>> OpenFilesAsync(string title, string filterName, string[] extensions) => Task.FromResult<IReadOnlyList<string>>([]);
         public Task<string?> SaveFileAsync(string title, string filterName, string[] extensions, string? defaultFileName = null) => Task.FromResult<string?>(null);
-        public Task<ExportOption> ShowExportOptionsAsync(string title) => Task.FromResult(ExportOption.Json);
+        public Task<ExportChoice> ShowExportOptionsAsync(string title) => Task.FromResult(new ExportChoice(ExportOption.Json, false));
+        public Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods) => Task.FromResult<IReadOnlySet<string>?>(null);
         public Task<ImportConflictChoice> ShowImportConflictAsync(string profileName) => Task.FromResult(ImportConflictChoice.Cancel);
         public Task<IReadOnlySet<string>?> ShowProfileApplyOverviewAsync(string profileName, ProfileApplyOverview overview) => Task.FromResult<IReadOnlySet<string>?>(null);
         public Task<bool> ShowFailedDownloadsAsync(string title, IReadOnlyList<(string ModId, string? HomePageUrl)> failedMods) => Task.FromResult(false);

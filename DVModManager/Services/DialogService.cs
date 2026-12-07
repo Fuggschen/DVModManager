@@ -237,10 +237,10 @@ public class DialogService : IDialogService
         };
     }
 
-    public async Task<ExportOption> ShowExportOptionsAsync(string title)
+    public async Task<ExportChoice> ShowExportOptionsAsync(string title)
     {
         var owner = GetDialogOwner();
-        if (owner == null) return ExportOption.Cancel;
+        if (owner == null) return new ExportChoice(ExportOption.Cancel, false);
 
         var tcs = new TaskCompletionSource<ExportOption>();
 
@@ -251,6 +251,16 @@ public class DialogService : IDialogService
         jsonBtn.Click += (_, _) => tcs.TrySetResult(ExportOption.Json);
         zipBtn.Click += (_, _) => tcs.TrySetResult(ExportOption.Zip);
         cancelBtn.Click += (_, _) => tcs.TrySetResult(ExportOption.Cancel);
+
+        var settingsBox = new CheckBox { Content = _loc.GetString("export.include_settings"), IsChecked = false };
+        var settingsHint = new TextBlock
+        {
+            Text = _loc.GetString("export.include_settings_hint"),
+            Foreground = new SolidColorBrush(Color.Parse("#a6adc8")),
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var settingsOption = new StackPanel { Spacing = 2, Children = { settingsBox, settingsHint } };
 
         var buttons = new StackPanel
         {
@@ -271,11 +281,90 @@ public class DialogService : IDialogService
             {
                 Margin = new Avalonia.Thickness(20),
                 Spacing = 16,
-                Children = { buttons }
+                Children = { settingsOption, buttons }
             }
         };
 
         dialog.Closing += (_, _) => tcs.TrySetResult(ExportOption.Cancel);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return new ExportChoice(result, settingsBox.IsChecked == true);
+    }
+
+    public async Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return null;
+
+        var tcs = new TaskCompletionSource<IReadOnlySet<string>?>();
+        var boxes = new List<(string ModId, CheckBox Box)>();
+
+        var list = new StackPanel { Spacing = 4 };
+        foreach (var (modId, displayName) in mods)
+        {
+            // Unticked keeps the user's own settings unless they opt in per mod.
+            var box = new CheckBox { IsChecked = false, Content = displayName, Margin = new Avalonia.Thickness(8, 0, 0, 0) };
+            boxes.Add((modId, box));
+            list.Children.Add(box);
+        }
+
+        var sections = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = _loc.GetString("import.settings.message"),
+                    TextWrapping = TextWrapping.Wrap
+                },
+                new TextBlock
+                {
+                    Text = _loc.GetString("import.settings.backup_hint"),
+                    Foreground = new SolidColorBrush(Color.Parse("#a6adc8")),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                },
+                list
+            }
+        };
+
+        var continueBtn = new Button { Content = _loc.GetString("dialog.button.continue"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+        continueBtn.Click += (_, _) => tcs.TrySetResult(boxes
+            .Where(c => c.Box.IsChecked == true)
+            .Select(c => c.ModId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+        cancelBtn.Click += (_, _) => tcs.TrySetResult(null);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Spacing = 12,
+            Margin = new Avalonia.Thickness(0, 16, 0, 0),
+            Children = { continueBtn, cancelBtn }
+        };
+
+        // Buttons dock to the bottom so a long list scrolls instead of pushing them off-screen.
+        var content = new DockPanel { Margin = new Avalonia.Thickness(20) };
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
+        content.Children.Add(buttons);
+        content.Children.Add(new ScrollViewer { Content = sections });
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("import.settings.title"),
+            Width = 480,
+            MaxHeight = 640,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = content
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(null);
         _ = dialog.ShowDialog(owner);
         var result = await tcs.Task;
         if (dialog.IsVisible) dialog.Close();

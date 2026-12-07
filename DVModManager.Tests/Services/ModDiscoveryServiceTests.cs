@@ -363,4 +363,86 @@ public class ModDiscoveryServiceTests
             if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
         }
     }
+
+    [Fact]
+    public async Task ScanAllModsAsync_APlaceholderHoldingSettingsIsStillAPlaceholder()
+    {
+        var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var modsDir = Path.Combine(tempGamePath, "Mods");
+
+        try
+        {
+            await ModPlaceholder.CreateAsync(modsDir, new ProfileModEntry { ModId = "ModA", IsActive = true });
+            // Written the way a modpack import writes settings for a mod that is not installed.
+            var result = new ProfileService(NullLogger<ProfileService>.Instance).WriteModSettings(
+                new Dictionary<string, byte[]> { ["ModA"] = "<Settings />"u8.ToArray() },
+                new Dictionary<string, string> { ["ModA"] = Path.Combine(modsDir, "ModA") },
+                new HashSet<string> { "ModA" });
+
+            var mod = Assert.Single(await _service.ScanAllModsAsync(tempGamePath));
+
+            Assert.Equal(["ModA"], result.Written);
+            Assert.Equal("<Settings />", File.ReadAllText(Path.Combine(modsDir, "ModA", "Settings.xml")));
+            Assert.True(mod.IsPlaceholder);
+            Assert.Equal("ModA", mod.Id);
+        }
+        finally
+        {
+            if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
+        }
+    }
+
+    [Fact]
+    public async Task ScanAllModsAsync_MovesPlaceholderSettingsToTheModInstalledElsewhere()
+    {
+        var tempGamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var modsDir = Path.Combine(tempGamePath, "Mods");
+        var installedDir = Path.Combine(tempGamePath, "Mods.inactive", "OtherFolder");
+        Directory.CreateDirectory(installedDir);
+        File.WriteAllText(Path.Combine(installedDir, "Info.json"), """{"Id": "ModA", "Version": "1.0.0"}""");
+
+        try
+        {
+            await ModPlaceholder.CreateAsync(modsDir, new ProfileModEntry { ModId = "ModA", IsActive = true });
+            File.WriteAllText(Path.Combine(modsDir, "ModA", "Settings.xml"), "<Settings>imported</Settings>");
+
+            var mod = Assert.Single(await _service.ScanAllModsAsync(tempGamePath));
+
+            Assert.False(mod.IsPlaceholder);
+            Assert.False(Directory.Exists(Path.Combine(modsDir, "ModA")));
+            Assert.Equal("<Settings>imported</Settings>", File.ReadAllText(Path.Combine(installedDir, "Settings.xml")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempGamePath)) Directory.Delete(tempGamePath, true);
+        }
+    }
+
+    [Fact]
+    public async Task RemovePlaceholder_DeletesItsImportedSettingsButNotARealModsSettings()
+    {
+        var modsDir = Path.Combine(Path.GetTempPath(), "Mods_" + Guid.NewGuid());
+
+        try
+        {
+            await ModPlaceholder.CreateAsync(modsDir, new ProfileModEntry { ModId = "Unused" });
+            File.WriteAllText(Path.Combine(modsDir, "Unused", "Settings.xml"), "<Settings />");
+            File.WriteAllText(Path.Combine(modsDir, "Unused", "Settings.xml.bak-20260101-000000"), "<Settings />");
+
+            await ModPlaceholder.CreateAsync(modsDir, new ProfileModEntry { ModId = "Real" });
+            File.WriteAllText(Path.Combine(modsDir, "Real", "Info.json"), """{"Id": "Real"}""");
+            File.WriteAllText(Path.Combine(modsDir, "Real", "Settings.xml"), "<Settings />");
+
+            ModPlaceholder.Remove(Path.Combine(modsDir, "Unused"));
+            ModPlaceholder.Remove(Path.Combine(modsDir, "Real"));
+
+            Assert.False(Directory.Exists(Path.Combine(modsDir, "Unused")));
+            Assert.True(File.Exists(Path.Combine(modsDir, "Real", "Settings.xml")));
+            Assert.False(File.Exists(Path.Combine(modsDir, "Real", ModPlaceholder.FileName)));
+        }
+        finally
+        {
+            if (Directory.Exists(modsDir)) Directory.Delete(modsDir, true);
+        }
+    }
 }
