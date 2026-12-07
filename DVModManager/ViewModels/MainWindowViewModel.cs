@@ -1173,7 +1173,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanModify))]
+    [RelayCommand]
     private void OpenModFolder()
     {
         if (SelectedMod == null) return;
