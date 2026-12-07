@@ -746,6 +746,8 @@ public partial class MainWindowViewModel : ViewModelBase
     public async Task InstallDroppedArchivesAsync(IReadOnlyList<string> archivePaths, bool activate)
     {
         if (_settings.Settings.GamePath == null) return;
+        // File drops come from outside the app and bypass the commands' CanModify check.
+        if (!CanModifyFromDrop()) return;
 
         var (modArchives, profileToApply) = await ImportModpacksAsync(archivePaths);
         if (modArchives.Count > 0) await InstallDroppedModArchivesAsync(modArchives, _settings.Settings.GamePath, activate);
