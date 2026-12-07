@@ -752,4 +752,138 @@ public class ModInstallServiceTests : IDisposable
             if (Directory.Exists(tempStoragePath)) Directory.Delete(tempStoragePath, true);
         }
     }
+
+    // Opened the way the version cache zips a folder: readable, but not deletable.
+    private static FileStream LockForDelete(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    private static void WriteMod(string folder, string id, string version)
+    {
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "Info.json"), $$"""{"Id": "{{id}}", "Version": "{{version}}"}""");
+        File.WriteAllText(Path.Combine(folder, id + ".dll"), version);
+    }
+
+    [Fact]
+    public void MoveDirectoryByCopy_WhenTheSourceCannotBeDeleted_KeepsTheSourceCompleteAndRemovesTheCopy()
+    {
+        // Only Windows refuses to delete an open file.
+        if (!OperatingSystem.IsWindows()) return;
+
+        var root = Path.Combine(Path.GetTempPath(), "Move_" + Guid.NewGuid());
+        var source = Path.Combine(root, "Multiplayer");
+        var destination = Path.Combine(root, "dest", "Multiplayer");
+        Directory.CreateDirectory(Path.Combine(source, "assets"));
+        File.WriteAllText(Path.Combine(source, "a.dll"), "a");
+        File.WriteAllText(Path.Combine(source, "Info.json"), "{}");
+        File.WriteAllText(Path.Combine(source, "assets", "multiplayer.assetbundle"), "bundle");
+        File.WriteAllText(Path.Combine(source, "z.dll"), "z");
+
+        try
+        {
+            using (LockForDelete(Path.Combine(source, "assets", "multiplayer.assetbundle")))
+            {
+                Assert.ThrowsAny<IOException>(() => ModInstallService.MoveDirectoryByCopy(source, destination));
+            }
+
+            Assert.False(Directory.Exists(destination));
+            Assert.Equal("a", File.ReadAllText(Path.Combine(source, "a.dll")));
+            Assert.Equal("{}", File.ReadAllText(Path.Combine(source, "Info.json")));
+            Assert.Equal("bundle", File.ReadAllText(Path.Combine(source, "assets", "multiplayer.assetbundle")));
+            Assert.Equal("z", File.ReadAllText(Path.Combine(source, "z.dll")));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task ActivateModAsync_WhenAFileIsInUse_LeavesTheModOnlyInModsInactive()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var gamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var inactive = Path.Combine(gamePath, "Mods.inactive", "Multiplayer");
+        WriteMod(inactive, "Multiplayer", "1.0.0");
+        var mod = new ModInfo { Id = "Multiplayer", FolderPath = inactive, State = ModState.Inactive };
+
+        try
+        {
+            using (LockForDelete(Path.Combine(inactive, "Multiplayer.dll")))
+            {
+                Assert.False(await _service.ActivateModAsync(mod, gamePath));
+            }
+
+            Assert.False(Directory.Exists(Path.Combine(gamePath, "Mods", "Multiplayer")));
+            Assert.Equal("1.0.0", File.ReadAllText(Path.Combine(inactive, "Multiplayer.dll")));
+            Assert.False(mod.IsActive);
+        }
+        finally
+        {
+            TestData.DeleteDirectory(gamePath);
+        }
+    }
+
+    private sealed class BlockingVersionCache : IVersionCacheService
+    {
+        public TaskCompletionSource ArchiveStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ArchiveCurrentVersionAsync(ModInfo mod, string storagePath)
+        {
+            ArchiveStarted.TrySetResult();
+            await Release.Task;
+        }
+
+        public Task<IReadOnlyList<ModVersion>> GetVersionHistoryAsync(string modId, string storagePath) =>
+            Task.FromResult<IReadOnlyList<ModVersion>>([]);
+        public Task<string?> GetVersionArchivePathAsync(string modId, string version, string storagePath) =>
+            Task.FromResult<string?>(null);
+        public Task DeleteVersionAsync(string modId, string version, string storagePath) => Task.CompletedTask;
+        public Task<long> GetCacheSizeAsync(string storagePath) => Task.FromResult(0L);
+        public Task PruneCacheAsync(string storagePath, long maxSizeBytes) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task ActivateModAsync_WaitsUntilARunningInstallHasFinished()
+    {
+        var versionCache = new BlockingVersionCache();
+        var service = new ModInstallService(versionCache, _settingsService,
+            new DummyHttpClientFactory(), NullLogger<ModInstallService>.Instance);
+
+        var gamePath = Path.Combine(Path.GetTempPath(), "Game_" + Guid.NewGuid());
+        var sourceDir = Path.Combine(Path.GetTempPath(), "Source_" + Guid.NewGuid());
+        var storagePath = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        // An installed copy makes the install archive it first, where the fake cache holds it.
+        WriteMod(Path.Combine(gamePath, "Mods.inactive", "Multiplayer"), "Multiplayer", "1.0.0");
+        WriteMod(sourceDir, "Multiplayer", "2.0.0");
+        var other = Path.Combine(gamePath, "Mods.inactive", "EU07");
+        WriteMod(other, "EU07", "1.0.0");
+        var otherMod = new ModInfo { Id = "EU07", FolderPath = other, State = ModState.Inactive };
+
+        try
+        {
+            var install = service.InstallFromFolderAsync(sourceDir, gamePath, storagePath);
+            await versionCache.ArchiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var activate = service.ActivateModAsync(otherMod, gamePath);
+            await Task.Delay(200);
+            Assert.False(activate.IsCompleted);
+            Assert.True(Directory.Exists(other));
+
+            versionCache.Release.SetResult();
+            Assert.NotNull(await install);
+            Assert.True(await activate);
+            Assert.True(Directory.Exists(Path.Combine(gamePath, "Mods", "EU07")));
+            Assert.Equal("2.0.0", File.ReadAllText(Path.Combine(gamePath, "Mods.inactive", "Multiplayer", "Multiplayer.dll")));
+        }
+        finally
+        {
+            versionCache.Release.TrySetResult();
+            TestData.DeleteDirectory(gamePath);
+            TestData.DeleteDirectory(sourceDir);
+            TestData.DeleteDirectory(storagePath);
+        }
+    }
 }

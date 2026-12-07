@@ -30,9 +30,29 @@ public class ModInstallService : IModInstallService
 
     private bool ShouldArchive => _settings.Settings.EnableVersionArchiving;
 
+    // One operation at a time touches Mods/ and Mods.inactive/. Public methods take it;
+    // the private cores they share never do, so nesting cannot deadlock.
+    private readonly SemaphoreSlim _folderLock = new(1, 1);
+
+    private async Task<T> LockedAsync<T>(Func<Task<T>> operation)
+    {
+        await _folderLock.WaitAsync();
+        try
+        {
+            return await operation();
+        }
+        finally
+        {
+            _folderLock.Release();
+        }
+    }
+
     // ── Activate: Mods.inactive/{folder} → Mods/{folder} ───────────────────────────────────────
 
-    public async Task<bool> ActivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default)
+    public Task<bool> ActivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default) =>
+        LockedAsync(() => ActivateCoreAsync(mod, gamePath, ct));
+
+    private async Task<bool> ActivateCoreAsync(ModInfo mod, string gamePath, CancellationToken ct)
     {
         // Use the stored FolderPath so we handle mods whose folder name ≠ mod.Id
         var inactivePath = mod.FolderPath;
@@ -75,7 +95,10 @@ public class ModInstallService : IModInstallService
 
     // ── Deactivate: Mods/{folder} → Mods.inactive/{folder} ─────────────────────────────────────
 
-    public async Task<bool> DeactivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default)
+    public Task<bool> DeactivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default) =>
+        LockedAsync(() => DeactivateCoreAsync(mod, gamePath, ct));
+
+    private async Task<bool> DeactivateCoreAsync(ModInfo mod, string gamePath, CancellationToken ct)
     {
         // Use the stored FolderPath so we handle mods whose folder name ≠ mod.Id
         var activePath   = mod.FolderPath;
@@ -138,8 +161,8 @@ public class ModInstallService : IModInstallService
         string archivePath, string gamePath, string storagePath,
         bool activate = true, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmMultiple = null,
         CancellationToken ct = default) =>
-        InstallFromArchiveCoreAsync(archivePath, gamePath, storagePath, activate, confirmMultiple,
-            expectedModId: null, requiredVersion: null, ct);
+        LockedAsync(() => InstallFromArchiveCoreAsync(archivePath, gamePath, storagePath, activate, confirmMultiple,
+            expectedModId: null, requiredVersion: null, ct));
 
     private async Task<IReadOnlyList<ModInfo>> InstallFromArchiveCoreAsync(
         string archivePath, string gamePath, string storagePath, bool activate,
@@ -319,9 +342,13 @@ public class ModInstallService : IModInstallService
 
     // ── Install from folder ─────────────────────────────────────────────────────────────
 
-    public async Task<ModInfo?> InstallFromFolderAsync(
+    public Task<ModInfo?> InstallFromFolderAsync(
         string modFolderPath, string gamePath, string storagePath,
-        bool activate = false, CancellationToken ct = default)
+        bool activate = false, CancellationToken ct = default) =>
+        LockedAsync(() => InstallFromFolderCoreAsync(modFolderPath, gamePath, storagePath, activate, ct));
+
+    private async Task<ModInfo?> InstallFromFolderCoreAsync(
+        string modFolderPath, string gamePath, string storagePath, bool activate, CancellationToken ct)
     {
         try
         {
@@ -429,7 +456,10 @@ public class ModInstallService : IModInstallService
 
     // ── Uninstall ─────────────────────────────────────────────────────────────
 
-    public async Task<bool> UninstallModAsync(ModInfo mod, string gamePath, string storagePath, bool hardDelete = false, CancellationToken ct = default)
+    public Task<bool> UninstallModAsync(ModInfo mod, string gamePath, string storagePath, bool hardDelete = false, CancellationToken ct = default) =>
+        LockedAsync(() => UninstallCoreAsync(mod, storagePath, hardDelete));
+
+    private async Task<bool> UninstallCoreAsync(ModInfo mod, string storagePath, bool hardDelete)
     {
         try
         {
@@ -459,8 +489,12 @@ public class ModInstallService : IModInstallService
 
     // ── Rollback ──────────────────────────────────────────────────────────────
 
-    public async Task<bool> RollbackToVersionAsync(
-        string modId, string version, string gamePath, string storagePath, CancellationToken ct = default)
+    public Task<bool> RollbackToVersionAsync(
+        string modId, string version, string gamePath, string storagePath, CancellationToken ct = default) =>
+        LockedAsync(() => RollbackCoreAsync(modId, version, gamePath, storagePath, ct));
+
+    private async Task<bool> RollbackCoreAsync(
+        string modId, string version, string gamePath, string storagePath, CancellationToken ct)
     {
         try
         {
@@ -573,10 +607,16 @@ public class ModInstallService : IModInstallService
 
     // ── Update ────────────────────────────────────────────────────────────────
 
-    public async Task<bool> UpdateModAsync(
+    public Task<bool> UpdateModAsync(
         ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath,
         IProgress<double>? progress = null, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods = null,
-        string? requiredVersion = null, CancellationToken ct = default)
+        string? requiredVersion = null, CancellationToken ct = default) =>
+        LockedAsync(() => UpdateCoreAsync(mod, update, gamePath, storagePath, progress, confirmExtraMods, requiredVersion, ct));
+
+    private async Task<bool> UpdateCoreAsync(
+        ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath,
+        IProgress<double>? progress, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods,
+        string? requiredVersion, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(update.DownloadUrl))
         {
@@ -797,9 +837,10 @@ public class ModInstallService : IModInstallService
                 }
             }
 
-            var result = await InstallFromArchiveCoreAsync(
+            // Only the install takes the folder lock; the download above leaves the mod folders alone.
+            var result = await LockedAsync(() => InstallFromArchiveCoreAsync(
                 downloadPath, gamePath, storagePath, activate: false, confirmMultiple: null,
-                expectedModId, requiredVersion, ct);
+                expectedModId, requiredVersion, ct));
 
             try { File.Delete(downloadPath); } catch { /* best-effort cleanup */ }
 
@@ -815,8 +856,9 @@ public class ModInstallService : IModInstallService
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Moves a directory, handling cross-volume scenarios where Directory.Move fails.
-    /// Falls back to recursive copy + delete when source and destination are on different roots.
+    /// Moves a directory, falling back to copy + delete only when Directory.Move fails
+    /// because the destination is on another volume. A locked file or an existing
+    /// destination rethrows instead, so a mod never ends up in two places.
     /// </summary>
     private static void MoveDirectory(string source, string destination)
     {
@@ -824,11 +866,38 @@ public class ModInstallService : IModInstallService
         {
             Directory.Move(source, destination);
         }
-        catch (IOException)
+        catch (IOException ex) when (IsCrossVolumeMove(source, destination, ex) && !Directory.Exists(destination))
         {
-            // Cross-volume: copy then delete
-            CopyDirectoryRecursive(source, destination);
+            MoveDirectoryByCopy(source, destination);
+        }
+    }
+
+    // On Windows the roots differ or the OS reports ERROR_NOT_SAME_DEVICE (mounted folders).
+    // Other platforms report EXDEV, whose mapping varies, and do not block moves over open
+    // files, so any IOException counts there.
+    private static bool IsCrossVolumeMove(string source, string destination, IOException ex) =>
+        !OperatingSystem.IsWindows()
+        || ex.HResult == unchecked((int)0x80070011)
+        || !string.Equals(Path.GetPathRoot(Path.GetFullPath(source)),
+            Path.GetPathRoot(Path.GetFullPath(destination)), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Copies <paramref name="source"/> to <paramref name="destination"/> and deletes the source.
+    /// When the delete fails partway, the removed files are copied back and the copy is deleted,
+    /// so the folder stays complete at its source and the exception is rethrown.
+    /// </summary>
+    internal static void MoveDirectoryByCopy(string source, string destination)
+    {
+        CopyDirectoryRecursive(source, destination);
+        try
+        {
             Directory.Delete(source, true);
+        }
+        catch
+        {
+            CopyMissingFilesRecursive(destination, source);
+            TryDeleteDirectory(destination);
+            throw;
         }
     }
 

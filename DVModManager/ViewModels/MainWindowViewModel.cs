@@ -207,7 +207,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // Auto-apply when user picks an existing saved profile from the dropdown
         if (!ProfileNames.Contains(value) || value == _settings.Settings.ActiveProfileName) return;
 
-        if (IsBusy || IsGameRunning || _isApplyingProfile)
+        if (IsBusy || IsGameRunning || _isApplyingProfile || _isImportingModpack)
         {
             // Snap back so the dropdown never shows a profile that was not applied;
             // re-picking it would otherwise be a no-op since the value didn't change.
@@ -995,7 +995,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusMessage = _localization.GetString("status.game_running_locked");
             return false;
         }
-        return !IsBusy;
+        return !IsBusy && !_isApplyingProfile && !_isImportingModpack;
     }
 
     private bool CanInstallCompanion() => !IsCompanionModInstalled || IsCompanionModInactive;
@@ -1389,8 +1389,14 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task ApplyProfileAsync(string profileName)
     {
         // IsBusy drops between phases while dialogs are open, so it can't stop a second
-        // apply from starting and moving the same mod folders concurrently.
+        // apply, or one started while a modpack import installs, from moving the same mod
+        // folders concurrently. Manage Profiles stays usable during an import's busy phase.
         if (_isApplyingProfile) return;
+        if (_isImportingModpack)
+        {
+            StatusMessage = _localization.GetString("status.profile_switch_blocked");
+            return;
+        }
         _isApplyingProfile = true;
         try
         {
@@ -2021,6 +2027,30 @@ public partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     private async Task<string?> ImportModpackAsync(string zipPath, ModProfile imported,
         Action<string>? onImportStarted = null)
+    {
+        // Held from the first dialog on: an apply started meanwhile would move the folders
+        // this import installs into. Callers apply the profile only after this returns.
+        if (_isApplyingProfile || _isImportingModpack)
+        {
+            await _dialogService.ShowMessageAsync(_localization.GetString("import.modpack.title"),
+                _localization.GetString("status.modpack_import_blocked"));
+            return null;
+        }
+        _isImportingModpack = true;
+        try
+        {
+            return await ImportModpackCoreAsync(zipPath, imported, onImportStarted);
+        }
+        finally
+        {
+            _isImportingModpack = false;
+        }
+    }
+
+    private bool _isImportingModpack;
+
+    private async Task<string?> ImportModpackCoreAsync(string zipPath, ModProfile imported,
+        Action<string>? onImportStarted)
     {
         var gamePath = _settings.Settings.GamePath;
         if (string.IsNullOrEmpty(gamePath)) return null;
