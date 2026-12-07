@@ -459,6 +459,41 @@ public class ProfileService : IProfileService
         return Task.FromResult(candidate);
     }
 
+    /// <summary>The profile entry for an installed mod, as saving the current mod state writes it.</summary>
+    public static ProfileModEntry EntryFromInstalledMod(ModInfo mod, bool isActive) => new()
+    {
+        ModId         = mod.Id,
+        // A placeholder falls back to its id as name; that is not worth saving.
+        DisplayName   = string.IsNullOrWhiteSpace(mod.DisplayName) || (mod.IsPlaceholder && mod.DisplayName == mod.Id)
+                            ? null : mod.DisplayName,
+        // A placeholder without a pinned version shows "0.0.0", which must not become a pin.
+        Version       = mod.IsPlaceholder && mod.Version == "0.0.0" ? "" : mod.Version,
+        IsActive      = isActive,
+        RepositoryUrl = string.IsNullOrEmpty(mod.Repository) ? null : mod.Repository,
+        HomePageUrl   = string.IsNullOrEmpty(mod.HomePage)   ? null : mod.HomePage,
+        NexusModId    = mod.NexusModId ?? NexusLinks.TryParseModId(mod.HomePage)
+    };
+
+    public SaveGameProfile BuildProfileFromSave(string name, IReadOnlyList<ModInfo> installedMods,
+        IReadOnlyList<SaveGameMod> savedMods)
+    {
+        var saved = savedMods.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // The first scan hit wins, which is the active copy when a mod sits in both Mods and Mods.inactive.
+        var profile = new ModProfile { Name = name };
+        var installedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in installedMods)
+        {
+            if (!mod.HasMetadata || mod.IsPlaceholder || string.IsNullOrEmpty(mod.Id) || !installedIds.Add(mod.Id))
+                continue;
+            profile.Mods.Add(EntryFromInstalledMod(mod, saved.Contains(mod.Id)));
+        }
+
+        var notInstalled = savedMods.Where(m => !installedIds.Contains(m.Id))
+            .DistinctBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
+        return new SaveGameProfile(profile, notInstalled);
+    }
+
     public ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods)
     {
         // Use last-write-wins to tolerate duplicate mod IDs (e.g. same mod in both

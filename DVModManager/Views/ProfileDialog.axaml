@@ -127,6 +127,15 @@
                         Foreground="#cdd6f4"
                         Padding="10,6" />
 
+                <Button Content="{conv:Localize profile.button_from_save}"
+                        Command="{Binding ImportFromSaveCommand}"
+                        ToolTip.Tip="{conv:Localize profile.button_from_save.tooltip}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center"
+                        Background="#313244"
+                        Foreground="#cdd6f4"
+                        Padding="10,6" />
+
                 <Button Content="{conv:Localize profile.button_delete}"
                         Command="{Binding DeleteSelectedCommand}"
                         IsEnabled="{Binding SelectedProfile, Converter={StaticResource NullToBool}}"

@@ -30,6 +30,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly IUmmLoaderService _loaderService;
     private readonly IStorageMoveService _storageMove;
     private readonly IUmmParamsService _ummParams;
+    private readonly ISaveGameService _saveGames;
     private readonly Microsoft.Extensions.Logging.ILogger<MainWindowViewModel> _logger;
 
     // ── Observable state ──────────────────────────────────────────────────────
@@ -172,6 +173,7 @@ public partial class MainWindowViewModel : ViewModelBase
         IUmmLoaderService loaderService,
         IStorageMoveService storageMove,
         IUmmParamsService ummParams,
+        ISaveGameService saveGames,
         Microsoft.Extensions.Logging.ILogger<MainWindowViewModel> logger)
     {
         _logger = logger;
@@ -189,6 +191,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _loaderService = loaderService;
         _storageMove = storageMove;
         _ummParams = ummParams;
+        _saveGames = saveGames;
 
         _gameDetection.GameRunningChanged += OnGameRunningChanged;
         _modDiscovery.ModsChanged += OnModsChangedExternally;
@@ -1340,19 +1343,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var profile = new ModProfile
         {
             Name = SelectedProfileName,
-            Mods = activeMods.Select(m => new ProfileModEntry
-            {
-                ModId         = m.Id,
-                // A placeholder falls back to its id as name; that is not worth saving.
-                DisplayName   = string.IsNullOrWhiteSpace(m.DisplayName) || (m.IsPlaceholder && m.DisplayName == m.Id)
-                                    ? null : m.DisplayName,
-                // A placeholder without a pinned version shows "0.0.0", which must not become a pin.
-                Version       = m.IsPlaceholder && m.Version == "0.0.0" ? "" : m.Version,
-                IsActive      = true,
-                RepositoryUrl = string.IsNullOrEmpty(m.Repository) ? null : m.Repository,
-                HomePageUrl   = string.IsNullOrEmpty(m.HomePage)   ? null : m.HomePage,
-                NexusModId    = m.NexusModId ?? NexusLinks.TryParseModId(m.HomePage)
-            }).ToList()
+            Mods = activeMods.Select(m => ProfileService.EntryFromInstalledMod(m, isActive: true)).ToList()
         };
 
         await _profileService.SaveProfileAsync(profile, _settings.Settings.ProfilesPath);
@@ -1954,6 +1945,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var vm = App.Services.GetRequiredService<ProfileViewModel>();
         await vm.LoadProfilesAsync(_settings.Settings.ProfilesPath);
         vm.ImportProfileFile = (path, onImportStarted) => ImportProfileFileAsync(path, onImportStarted);
+        vm.CreateProfileFromSave = CreateProfileFromSaveAsync;
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 
@@ -2000,6 +1992,99 @@ public partial class MainWindowViewModel : ViewModelBase
             await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"), ex.Message);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Lets the user pick a game save and stores a profile of the installed mods, active where the
+    /// save had them loaded. Saves are only read. Returns the saved profile's name, or null when
+    /// nothing was created.
+    /// </summary>
+    private async Task<string?> CreateProfileFromSaveAsync()
+    {
+        var title = _localization.GetString("savegame.title");
+        // Reading saves is fine while the game runs, but an apply or import is moving mod folders.
+        if (IsBusy || _isApplyingProfile || _isImportingModpack)
+        {
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.blocked"));
+            return null;
+        }
+
+        var gamePath = _settings.Settings.GamePath;
+        if (string.IsNullOrEmpty(gamePath))
+        {
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_game_path"));
+            return null;
+        }
+
+        var sessions = await _saveGames.ListSessionsAsync(_saveGames.GetSaveRoots(gamePath));
+        if (sessions.Count == 0)
+        {
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_saves"));
+            return null;
+        }
+
+        var picked = await _dialogService.ShowSaveGamePickerAsync(sessions);
+        if (picked == null) return null;
+        var (session, save) = picked.Value;
+
+        IReadOnlyList<SaveGameMod> savedMods;
+        try
+        {
+            savedMods = await _saveGames.ReadLoadedModsAsync(save.FilePath);
+        }
+        catch (SaveGameFormatException ex)
+        {
+            _logger.LogWarning(ex, "Save {Path} could not be decoded", save.FilePath);
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.unreadable"));
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Save {Path} could not be opened", save.FilePath);
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.open_failed", ex.Message));
+            return null;
+        }
+        catch (Exception ex)
+        {
+            // Whatever else a damaged save throws must not take the app down.
+            _logger.LogWarning(ex, "Save {Path} could not be read", save.FilePath);
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.unreadable"));
+            return null;
+        }
+
+        if (savedMods.Count == 0)
+        {
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_mods"));
+            return null;
+        }
+
+        var built = _profileService.BuildProfileFromSave(session.Name,
+            await _modDiscovery.ScanAllModsAsync(gamePath), savedMods);
+        var profile = built.Profile;
+        var overwritesActive = await ResolveImportNameAsync(profile);
+        if (overwritesActive == null) return null;
+
+        // An apply or import may have started from the main window while the dialogs were open.
+        if (IsBusy || _isApplyingProfile || _isImportingModpack)
+        {
+            await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.blocked"));
+            return null;
+        }
+
+        await _profileService.SaveProfileAsync(profile, _settings.Settings.ProfilesPath);
+        await RefreshProfileListAsync();
+        StatusMessage = _localization.GetString("status.profile_from_save", profile.Name);
+        if (overwritesActive.Value) await ForgetActiveProfileAsync();
+
+        if (built.NotInstalled.Count > 0)
+        {
+            var list = string.Join("\n", built.NotInstalled.Select(m =>
+                string.IsNullOrEmpty(m.Version) ? m.Id : $"{m.Id} {m.Version}"));
+            await _dialogService.ShowMessageAsync(_localization.GetString("savegame.not_installed_title"),
+                _localization.GetString("savegame.not_installed_message", profile.Name) + "\n\n" + list);
+        }
+
+        return profile.Name;
     }
 
     /// <summary>

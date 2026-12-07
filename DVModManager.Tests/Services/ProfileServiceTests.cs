@@ -728,4 +728,39 @@ public class ProfileServiceTests
     [InlineData("a:b/c\\d?", "a_b_c_d_.json")]
     public void CompanionSnapshotFileName_ReplacesCharactersWindowsForbids(string profileName, string expected) =>
         Assert.Equal(expected, ProfileService.CompanionSnapshotFileName(profileName));
+
+    [Fact]
+    public void BuildProfileFromSave_ListsInstalledMods_ActiveWhenTheSaveLoadedThem()
+    {
+        IReadOnlyList<ModInfo> installed =
+        [
+            new() { Id = "ModA", DisplayName = "Mod A", Version = "1.0.0", Repository = "https://github.com/o/a", IsActive = false },
+            new() { Id = "ModB", DisplayName = "Mod B", Version = "2.0.0", HomePage = "https://www.nexusmods.com/derailvalley/mods/42", IsActive = true },
+            new() { Id = "Placeholder", Version = "0.0.0", IsPlaceholder = true },
+            new() { Id = "NoInfo", HasMetadata = false },
+            // The same mod in Mods.inactive as well: the first scan hit wins.
+            new() { Id = "moda", DisplayName = "Old copy", Version = "0.9.0" }
+        ];
+        IReadOnlyList<SaveGameMod> saved =
+        [
+            new("modA", "1.1.0"),
+            new("Missing", "3.0.0"),
+            new("Placeholder", "1.0.0"),
+            new("MISSING", "3.0.0")
+        ];
+
+        var result = _service.BuildProfileFromSave("Career 1", installed, saved);
+
+        Assert.Equal("Career 1", result.Profile.Name);
+        Assert.Equal(["ModA", "ModB"], result.Profile.Mods.Select(m => m.ModId));
+        var a = result.Profile.Mods[0];
+        Assert.True(a.IsActive);
+        Assert.Equal("Mod A", a.DisplayName);
+        Assert.Equal("1.0.0", a.Version);
+        Assert.Equal("https://github.com/o/a", a.RepositoryUrl);
+        var b = result.Profile.Mods[1];
+        Assert.False(b.IsActive);
+        Assert.Equal(42, b.NexusModId);
+        Assert.Equal([new SaveGameMod("Missing", "3.0.0"), new SaveGameMod("Placeholder", "1.0.0")], result.NotInstalled);
+    }
 }

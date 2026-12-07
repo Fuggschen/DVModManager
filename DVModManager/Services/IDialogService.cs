@@ -37,6 +37,11 @@ public interface IDialogService
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
     /// <summary>
+    /// Lets the user pick one save: a session list (in the given order) and the session's saves.
+    /// Returns null if the user cancelled.
+    /// </summary>
+    Task<(SaveSession Session, SaveGameInfo Save)?> ShowSaveGamePickerAsync(IReadOnlyList<SaveSession> sessions);
+    /// <summary>
     /// Shows what applying a profile will change. Returns the ids of version switches the
     /// user unticked, or null if the apply was cancelled.
     /// </summary>

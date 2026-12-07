@@ -34,6 +34,12 @@ public partial class ProfileViewModel : ViewModelBase
     /// </summary>
     public Func<string, Action<string>, Task<string?>>? ImportProfileFile { get; set; }
 
+    /// <summary>
+    /// Lets the user pick a game save and stores a profile from it. Returns the new profile's name,
+    /// or null when none was created. Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<Task<string?>>? CreateProfileFromSave { get; set; }
+
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
         ISettingsService settings, ILocalizationService loc)
     {
@@ -157,6 +163,29 @@ public partial class ProfileViewModel : ViewModelBase
         Applied = true;
         ProfileApplyRequested?.Invoke(this, toActivate);
         dialog.Close();
+    }
+
+    [RelayCommand]
+    private async Task ImportFromSaveAsync()
+    {
+        if (CreateProfileFromSave == null) return;
+
+        string? created;
+        IsImporting = true;
+        try
+        {
+            created = await CreateProfileFromSave();
+        }
+        finally
+        {
+            IsImporting = false;
+        }
+        if (created == null) return;
+
+        // Selected only: the user applies it when they want to.
+        await LoadProfilesAsync(_profilesPath);
+        SelectedProfile = Profiles.FirstOrDefault(p =>
+            string.Equals(p.Name, created, StringComparison.OrdinalIgnoreCase));
     }
 
     [RelayCommand]

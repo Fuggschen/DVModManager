@@ -125,6 +125,7 @@ public class App : Application
         services.AddSingleton<IStorageMoveService, StorageMoveService>();
         services.AddSingleton<IModInstallService, ModInstallService>();
         services.AddSingleton<IProfileService, ProfileService>();
+        services.AddSingleton<ISaveGameService, SaveGameService>();
 
         // Update services
         services.AddSingleton<IGitHubModsService, GitHubModsService>();

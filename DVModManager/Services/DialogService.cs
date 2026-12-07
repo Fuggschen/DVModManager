@@ -540,6 +540,110 @@ public class DialogService : IDialogService
         return result;
     }
 
+    public async Task<(SaveSession Session, SaveGameInfo Save)?> ShowSaveGamePickerAsync(IReadOnlyList<SaveSession> sessions)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null || sessions.Count == 0) return null;
+
+        var tcs = new TaskCompletionSource<(SaveSession, SaveGameInfo)?>();
+        var hintBrush = new SolidColorBrush(Color.Parse("#a6adc8"));
+        var showUser = sessions.Select(s => s.UserFolder).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+
+        string ModeLabel(string mode) => mode switch
+        {
+            "Career" => _loc.GetString("savegame.mode.career"),
+            "FreeRoam" => _loc.GetString("savegame.mode.freeroam"),
+            _ => mode
+        };
+
+        var sessionBox = new ComboBox { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
+        foreach (var session in sessions)
+        {
+            sessionBox.Items.Add(showUser
+                ? _loc.GetString("savegame.session_with_user", session.Name, ModeLabel(session.GameMode), session.UserFolder)
+                : _loc.GetString("savegame.session", session.Name, ModeLabel(session.GameMode)));
+        }
+
+        var saveList = new ListBox { Height = 280 };
+        var createBtn = new Button { Content = _loc.GetString("savegame.button_create"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true, IsEnabled = false };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+
+        void ShowSaves(SaveSession session)
+        {
+            saveList.Items.Clear();
+            foreach (var save in session.Saves)
+            {
+                var time = save.Timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+                var type = save.Type switch
+                {
+                    "Auto" => _loc.GetString("savegame.type.auto"),
+                    "Manual" => _loc.GetString("savegame.type.manual"),
+                    _ => save.Type
+                };
+                // Autosaves are named after their time, which the first line already shows.
+                var details = string.Join(", ", new[] { type, save.Name == time ? "" : save.Name }
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+                var lines = new StackPanel { Spacing = 1, Children = { new TextBlock { Text = time } } };
+                if (details.Length > 0)
+                    lines.Children.Add(new TextBlock { Text = details, Foreground = hintBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap });
+                saveList.Items.Add(new ListBoxItem { Content = lines, Tag = save });
+            }
+            saveList.SelectedIndex = 0;
+        }
+
+        sessionBox.SelectionChanged += (_, _) =>
+        {
+            if (sessionBox.SelectedIndex >= 0) ShowSaves(sessions[sessionBox.SelectedIndex]);
+        };
+        saveList.SelectionChanged += (_, _) => createBtn.IsEnabled = saveList.SelectedItem != null;
+        createBtn.Click += (_, _) =>
+        {
+            if (sessionBox.SelectedIndex >= 0 && (saveList.SelectedItem as ListBoxItem)?.Tag is SaveGameInfo save)
+                tcs.TrySetResult((sessions[sessionBox.SelectedIndex], save));
+        };
+        cancelBtn.Click += (_, _) => tcs.TrySetResult(null);
+        sessionBox.SelectedIndex = 0;
+
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Spacing = 12,
+            Margin = new Avalonia.Thickness(0, 16, 0, 0),
+            Children = { createBtn, cancelBtn }
+        };
+
+        var content = new DockPanel { Margin = new Avalonia.Thickness(20) };
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
+        content.Children.Add(buttons);
+        content.Children.Add(new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = _loc.GetString("savegame.pick_message"), TextWrapping = TextWrapping.Wrap },
+                sessionBox,
+                saveList
+            }
+        });
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("savegame.pick_title"),
+            Width = 480,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = content
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(null);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
     public async Task<IReadOnlySet<string>?> ShowProfileApplyOverviewAsync(string profileName, ProfileApplyOverview overview)
     {
         var owner = GetDialogOwner();

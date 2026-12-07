@@ -49,6 +49,12 @@ public interface IProfileService
     Task<bool> ProfileExistsAsync(string name, string profilesPath);
     /// <summary>Returns a profile name that doesn't collide with existing files, appending (2), (3) etc. as needed.</summary>
     Task<string> GetUniqueProfileNameAsync(string name, string profilesPath);
+    /// <summary>
+    /// A profile named <paramref name="name"/> that lists every installed mod, active when the save
+    /// had it loaded. Placeholders and folders without Info.json are left out. Ids match case-insensitively.
+    /// </summary>
+    SaveGameProfile BuildProfileFromSave(string name, IReadOnlyList<ModInfo> installedMods,
+        IReadOnlyList<SaveGameMod> savedMods);
     ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
     /// <summary>Groups <paramref name="diff"/> into what the apply overview shows, plus profile mods that cannot be downloaded.</summary>
     ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods);
@@ -67,6 +73,9 @@ public record ZipExportCandidate(
     /// <summary>Bundled unless the importer can fetch it: a Nexus or homepage link needs a manual download.</summary>
     public bool SelectedByDefault => IsBundleable && !HasDownloadSource;
 }
+
+/// <param name="NotInstalled">Mods the save had loaded that are not installed, so the profile leaves them out.</param>
+public record SaveGameProfile(ModProfile Profile, IReadOnlyList<SaveGameMod> NotInstalled);
 
 public record ProfileDiff(
     IReadOnlyList<string> ToActivate,
