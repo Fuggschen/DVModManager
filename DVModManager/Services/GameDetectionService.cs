@@ -8,6 +8,7 @@ namespace DVModManager.Services;
 public sealed class GameDetectionService : IGameDetectionService
 {
     private const string ProcessName = "DerailValley";
+    private const int SteamAppId = 588030;
 
     private readonly ILogger<GameDetectionService> _logger;
     private readonly Timer _pollingTimer;
@@ -33,10 +34,9 @@ public sealed class GameDetectionService : IGameDetectionService
     }
 
     /// <summary>
-    /// True when the Derail Valley process is running. Process instances are always
-    /// disposed (the poll loop calls this every 3s and leaking handles adds up) (H10),
-    /// and on Linux/Proton the match also covers <c>DerailValley.exe</c>,
-    /// <c>wine</c>/<c>reaper</c> hosting the game, so the lockout actually engages (H10).
+    /// True when Derail Valley is running, found either by its own process or by
+    /// Steam reporting app 588030 as running. Process instances are always disposed
+    /// (the poll loop calls this every 3s and leaking handles adds up) (H10).
     /// </summary>
     public bool IsGameRunning()
     {
@@ -45,15 +45,20 @@ public sealed class GameDetectionService : IGameDetectionService
         catch { return false; }
 
         var found = false;
+        var steamRunning = false;
         try
         {
             foreach (var process in processes)
             {
-                if (!found && MatchesGameProcess(process)) found = true;
+                string name;
+                try { name = process.ProcessName; }
+                catch { continue; }
+
+                if (!found && MatchesGameProcess(process, name)) found = true;
+                if (!steamRunning && name.Equals("steam", StringComparison.OrdinalIgnoreCase)) steamRunning = true;
             }
-            return found;
         }
-        catch { return found; }
+        catch { /* keep what was found so far */ }
         finally
         {
             // Always dispose every Process handle, matched or not (H10)
@@ -62,40 +67,105 @@ public sealed class GameDetectionService : IGameDetectionService
                 try { process.Dispose(); } catch { /* best-effort */ }
             }
         }
+
+        // Steam keeps RunningAppID after a crash, so only trust it while Steam is up;
+        // a stale value would otherwise lock all mod changes.
+        return found || (steamRunning && SteamReportsGameRunning());
     }
 
-    private static bool MatchesGameProcess(Process process)
+    private static bool MatchesGameProcess(Process process, string name)
     {
-        string name;
-        try { name = process.ProcessName; }
-        catch { return false; }
+        if (IsGameProcessName(name)) return true;
 
-        // Native Windows / direct match (ProcessName excludes ".exe")
-        if (string.Equals(name, ProcessName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, ProcessName + ".exe", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        // Under Proton/Wine the visible process is often "wine", "reaper" or the
-        // exe name with extension — inspect the module path when accessible.
-        if (OperatingSystem.IsLinux() &&
-            (name.Equals("wine", StringComparison.OrdinalIgnoreCase) ||
-             name.Equals("reaper", StringComparison.OrdinalIgnoreCase) ||
-             name.Equals("wine-preloader", StringComparison.OrdinalIgnoreCase) ||
-             name.Equals("proton", StringComparison.OrdinalIgnoreCase)))
+        // Wine can leave the process named after the loader. Its argv[0] is the
+        // Windows path of the exe, so check that instead of MainModule (which
+        // points at the loader binary).
+        if (OperatingSystem.IsLinux() && WineProcessNames.Contains(name))
         {
             try
             {
-                var module = process.MainModule?.FileName;
-                return module != null && module.Contains(ProcessName, StringComparison.OrdinalIgnoreCase);
+                var cmdline = File.ReadAllText($"/proc/{process.Id}/cmdline");
+                return IsGameCommandLine(cmdline.Split('\0')[0]);
             }
             catch
             {
-                // Accessing MainModule of other users' processes throws — not the game
+                // Process exited or belongs to another user
                 return false;
             }
         }
 
         return false;
+    }
+
+    private static readonly HashSet<string> WineProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "wine", "wine64", "wine-preloader", "wine64-preloader",
+    };
+
+    /// <summary>
+    /// Matches the game's process name. On Linux the name comes from
+    /// /proc/&lt;pid&gt;/comm, which is cut to 15 characters, so a Proton game shows up
+    /// as <c>DerailValley.ex</c>; .NET cannot restore it because Wine's argv[0] is a
+    /// backslash path.
+    /// </summary>
+    internal static bool IsGameProcessName(string name) =>
+        name.StartsWith(ProcessName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Matches argv[0] of a Wine process, a Windows path such as
+    /// <c>Z:\games\Derail Valley\DerailValley.exe</c>, or a Unix path.
+    /// </summary>
+    internal static bool IsGameCommandLine(string argv0)
+    {
+        var fileName = argv0[(argv0.LastIndexOfAny(['/', '\\']) + 1)..];
+        return fileName.Equals(ProcessName + ".exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SteamReportsGameRunning()
+    {
+        if (OperatingSystem.IsWindows()) return ReadRunningAppIdWindows() == SteamAppId;
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] registryFiles =
+        [
+            Path.Combine(home, ".steam", "registry.vdf"),
+            Path.Combine(home, ".steam", "steam", "registry.vdf"),
+            Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".steam", "registry.vdf"),
+        ];
+
+        foreach (var file in registryFiles)
+        {
+            try
+            {
+                if (File.Exists(file) && ParseRunningAppId(File.ReadAllText(file)) == SteamAppId) return true;
+            }
+            catch
+            {
+                // Steam rewrites the file while running; try again on the next poll
+            }
+        }
+        return false;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static int? ReadRunningAppIdWindows()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            return key?.GetValue("RunningAppID") is int id ? id : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Reads <c>RunningAppID</c> from the text of Steam's registry.vdf.</summary>
+    internal static int? ParseRunningAppId(string vdf)
+    {
+        var m = Regex.Match(vdf, @"""RunningAppID""\s+""(\d+)""", RegexOptions.IgnoreCase);
+        return m.Success && int.TryParse(m.Groups[1].Value, out var id) ? id : null;
     }
 
     public string? DetectGamePath()
