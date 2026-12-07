@@ -15,9 +15,14 @@ public interface IProfileService
     /// and each mod's Settings.xml under <c>config/&lt;ModId&gt;/</c> when <paramref name="includeSettings"/>.
     /// Settings come from the DVModProfiles snapshot of this profile where it has one, else from the
     /// mod folder. Files <see cref="Helpers.ModLocalFiles.IsLocal"/> matches are never written under <c>mods/</c>.
+    /// With <paramref name="bundledModIds"/> set, only those mods go under <c>mods/</c>; profile.json still lists every mod.
     /// </summary>
     Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath,
-        bool includeMods = true, bool includeSettings = false);
+        bool includeMods = true, bool includeSettings = false, IReadOnlySet<string>? bundledModIds = null);
+    /// <summary>Each profile mod once, with whether its files can go into a modpack.</summary>
+    IReadOnlyList<ZipExportCandidate> GetZipExportCandidates(ModProfile profile, string gamePath);
+    /// <summary>The folders under <c>mods/</c> of an extracted modpack whose mod the profile lists.</summary>
+    IReadOnlyList<string> ListBundledModFolders(string extractedPackDir, ModProfile profile);
     /// <summary>
     /// Returns the profile of a modpack written by <see cref="ExportProfileAsZipAsync"/>, or null
     /// when the file is not such a modpack (a plain mod archive, a corrupt zip, any other file).
@@ -47,6 +52,20 @@ public interface IProfileService
     ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
     /// <summary>Groups <paramref name="diff"/> into what the apply overview shows, plus profile mods that cannot be downloaded.</summary>
     ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods);
+}
+
+/// <param name="HasDownloadSource">The profile has a RepositoryUrl, so the importer can download the mod itself.</param>
+/// <param name="IsBundleable">The mod's files are installed here, so they can go into the ZIP.</param>
+public record ZipExportCandidate(
+    string ModId,
+    string DisplayName,
+    string? Version,
+    bool HasDownloadSource,
+    bool IsActive,
+    bool IsBundleable)
+{
+    /// <summary>Bundled unless the importer can fetch it: a Nexus or homepage link needs a manual download.</summary>
+    public bool SelectedByDefault => IsBundleable && !HasDownloadSource;
 }
 
 public record ProfileDiff(

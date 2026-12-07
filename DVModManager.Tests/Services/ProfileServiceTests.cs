@@ -323,6 +323,183 @@ public class ProfileServiceTests
         }
     }
 
+    [Fact]
+    public async Task ExportProfileAsZipAsync_WithBundledSubset_WritesOnlyThoseModsButListsAll()
+    {
+        var tempDir = NewTempDir("PartialPack_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Custom");
+        CreateMod(Path.Combine(gamePath, "Mods"), "FromGitHub");
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "Partial",
+                Mods =
+                [
+                    new ProfileModEntry { ModId = "Custom", IsActive = true },
+                    new ProfileModEntry { ModId = "FromGitHub", IsActive = true, RepositoryUrl = "https://github.com/o/r" }
+                ]
+            };
+            var zipPath = Path.Combine(tempDir, "Partial.zip");
+
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath,
+                bundledModIds: new HashSet<string>(["custom"], StringComparer.OrdinalIgnoreCase));
+
+            var modEntries = ReadZip(zipPath).Keys.Where(k => k.StartsWith("mods/")).ToList();
+            Assert.Equal(["mods/Custom/Info.json"], modEntries);
+            Assert.True(_service.ModpackBundlesMods(zipPath));
+            Assert.Equal(["Custom", "FromGitHub"], _service.ReadModpackProfile(zipPath)!.Mods.Select(m => m.ModId));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportProfileAsZipAsync_WithEmptySelection_BundlesNoMods()
+    {
+        var tempDir = NewTempDir("EmptyPack_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Custom");
+        try
+        {
+            var profile = new ModProfile { Name = "Empty", Mods = [new ProfileModEntry { ModId = "Custom" }] };
+            var zipPath = Path.Combine(tempDir, "Empty.zip");
+
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath, includeMods: false,
+                bundledModIds: new HashSet<string>());
+
+            Assert.False(_service.ModpackBundlesMods(zipPath));
+            Assert.Single(_service.ReadModpackProfile(zipPath)!.Mods);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void GetZipExportCandidates_SelectsInstalledModsWithoutAGitHubLink()
+    {
+        var tempDir = NewTempDir("Candidates_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Custom");
+        CreateMod(Path.Combine(gamePath, "Mods"), "NexusOnly");
+        CreateMod(Path.Combine(gamePath, "Mods.inactive"), "FromGitHub");
+        try
+        {
+            var profile = new ModProfile
+            {
+                Mods =
+                [
+                    new ProfileModEntry { ModId = "Custom", DisplayName = "Custom Mod", Version = "1.0.0", IsActive = true },
+                    new ProfileModEntry { ModId = "NexusOnly", IsActive = true, HomePageUrl = "https://www.nexusmods.com/derailvalley/mods/1" },
+                    new ProfileModEntry { ModId = "FromGitHub", RepositoryUrl = "https://github.com/o/r" },
+                    new ProfileModEntry { ModId = "Missing", IsActive = true }
+                ]
+            };
+
+            var candidates = _service.GetZipExportCandidates(profile, gamePath).ToDictionary(c => c.ModId);
+
+            Assert.True(candidates["Custom"].SelectedByDefault);
+            Assert.Equal("Custom Mod", candidates["Custom"].DisplayName);
+            // A Nexus page needs a manual download, so it counts as no download link.
+            Assert.True(candidates["NexusOnly"].SelectedByDefault);
+            Assert.Equal("NexusOnly", candidates["NexusOnly"].DisplayName);
+            Assert.True(candidates["FromGitHub"].IsBundleable);
+            Assert.False(candidates["FromGitHub"].SelectedByDefault);
+            Assert.False(candidates["Missing"].IsBundleable);
+            Assert.False(candidates["Missing"].SelectedByDefault);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportProfileAsZipAsync_FindsAModWhoseFolderNameDiffersFromItsId()
+    {
+        var tempDir = NewTempDir("FolderName_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        var folder = Path.Combine(gamePath, "Mods", "Multiplayer-renamed");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "Info.json"), """{ "Id": "Multiplayer", "Version": "0.1.16.0" }""");
+        File.WriteAllText(Path.Combine(folder, "Multiplayer.dll"), "dll");
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "MP",
+                Mods = [new ProfileModEntry { ModId = "Multiplayer", Version = "0.1.16.0", IsActive = true }]
+            };
+
+            Assert.True(_service.GetZipExportCandidates(profile, gamePath).Single().IsBundleable);
+
+            var zipPath = Path.Combine(tempDir, "mp.zip");
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath);
+
+            Assert.Contains("mods/Multiplayer/Multiplayer.dll", ReadZip(zipPath).Keys);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ListBundledModFolders_OfAPartialPack_ReturnsOnlyTheBundledMods()
+    {
+        var tempDir = NewTempDir("PartialImport_");
+        var gamePath = Path.Combine(tempDir, "Game");
+        CreateMod(Path.Combine(gamePath, "Mods"), "Custom");
+        CreateMod(Path.Combine(gamePath, "Mods"), "FromGitHub");
+        try
+        {
+            var profile = new ModProfile
+            {
+                Name = "Partial",
+                Mods =
+                [
+                    new ProfileModEntry { ModId = "Custom", IsActive = true },
+                    new ProfileModEntry { ModId = "FromGitHub", IsActive = true, RepositoryUrl = "https://github.com/o/r" }
+                ]
+            };
+            var zipPath = Path.Combine(tempDir, "Partial.zip");
+            await _service.ExportProfileAsZipAsync(profile, gamePath, zipPath,
+                bundledModIds: new HashSet<string>(["Custom"]));
+            var extracted = Path.Combine(tempDir, "Extracted");
+            System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extracted);
+            // A folder the profile does not list is never installed.
+            Directory.CreateDirectory(Path.Combine(extracted, "mods", "Unlisted"));
+
+            var folders = _service.ListBundledModFolders(extracted, _service.ReadModpackProfile(zipPath)!);
+
+            Assert.Equal(["Custom"], folders.Select(Path.GetFileName));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ListBundledModFolders_WithoutModsFolder_ReturnsNothing()
+    {
+        var tempDir = NewTempDir("NoMods_");
+        try
+        {
+            var profile = new ModProfile { Mods = [new ProfileModEntry { ModId = "Custom" }] };
+            Assert.Empty(_service.ListBundledModFolders(tempDir, profile));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
     private static string NewTempDir(string prefix)
     {
         var dir = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid());

@@ -2082,26 +2082,18 @@ public partial class MainWindowViewModel : ViewModelBase
                 await Task.Run(() =>
                     System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, tempDir, overwriteFiles: true));
 
-                // Install only the bundled mods the profile lists.
-                var keptIds = imported.Mods
-                    .Select(m => m.ModId)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var modsDir = Path.Combine(tempDir, "mods");
-                if (Directory.Exists(modsDir))
+                // Install only the bundled mods the profile lists. A partial pack leaves the rest
+                // to applying the profile, which downloads or adds a placeholder for them.
+                foreach (var modFolder in _profileService.ListBundledModFolders(tempDir, imported))
                 {
-                    foreach (var modFolder in Directory.GetDirectories(modsDir))
-                    {
-                        if (!keptIds.Contains(Path.GetFileName(modFolder)))
-                            continue;
-                        // Installing would replace the user's own copies of these files. The pack's
-                        // Settings.xml was read above and is written below by the same rule as config/.
-                        ModLocalFiles.DeleteFrom(modFolder, Path.GetFileName(modFolder));
-                        await _modInstall.InstallFromFolderAsync(
-                            modFolder,
-                            gamePath,
-                            _settings.Settings.StoragePath,
-                            activate: false);
-                    }
+                    // Installing would replace the user's own copies of these files. The pack's
+                    // Settings.xml was read above and is written below by the same rule as config/.
+                    ModLocalFiles.DeleteFrom(modFolder, Path.GetFileName(modFolder));
+                    await _modInstall.InstallFromFolderAsync(
+                        modFolder,
+                        gamePath,
+                        _settings.Settings.StoragePath,
+                        activate: false);
                 }
 
                 if (packSettings.Count > 0)

@@ -29,6 +29,11 @@ public interface IDialogService
     /// Returns the ids the user ticked, or null if the import was cancelled.
     /// </summary>
     Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods);
+    /// <summary>
+    /// Lists the profile's mods for a ZIP export, ticked as <see cref="ZipExportCandidate.SelectedByDefault"/>.
+    /// Returns the ids to bundle, or null if the export was cancelled.
+    /// </summary>
+    Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods);
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
     /// <summary>

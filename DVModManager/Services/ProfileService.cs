@@ -88,7 +88,7 @@ public class ProfileService : IProfileService
     }
 
     public async Task<string> ExportProfileAsZipAsync(ModProfile profile, string gamePath, string zipPath,
-        bool includeMods = true, bool includeSettings = false)
+        bool includeMods = true, bool includeSettings = false, IReadOnlySet<string>? bundledModIds = null)
     {
         await Task.Run(() =>
         {
@@ -109,12 +109,11 @@ public class ProfileService : IProfileService
                 // Add mod files under mods/<ModId>/
                 foreach (var mod in profile.Mods)
                 {
-                    var modFolder = FindModFolder(gamePath, mod.ModId);
-                    if (modFolder == null) continue;
+                    // Unselected mods stay in profile.json only, for applying the profile to download.
+                    if (bundledModIds != null && !bundledModIds.Contains(mod.ModId)) continue;
 
-                    // A placeholder has no mod files; profile.json already carries its id and links.
-                    if (InfoJsonLocator.Locate(modFolder) == null
-                        && ModPlaceholder.Locate(modFolder) != null) continue;
+                    var modFolder = FindBundleableModFolder(gamePath, mod.ModId);
+                    if (modFolder == null) continue;
 
                     foreach (var file in Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories))
                     {
@@ -223,13 +222,98 @@ public class ProfileService : IProfileService
 
     private static string? FindModFolder(string gamePath, string modId)
     {
-        var activePath   = Path.Combine(gamePath, "Mods",          modId);
-        var inactivePath = Path.Combine(gamePath, "Mods.inactive", modId);
-        return Directory.Exists(activePath)   ? activePath
-             : Directory.Exists(inactivePath) ? inactivePath
-             : null;
+        var roots = new[] { Path.Combine(gamePath, "Mods"), Path.Combine(gamePath, "Mods.inactive") };
+        foreach (var root in roots)
+        {
+            var byName = Path.Combine(root, modId);
+            if (Directory.Exists(byName)) return byName;
+        }
+
+        // A mod's folder name can differ from the Id in its Info.json; the game and the
+        // mod list go by the Id, so the export has to as well.
+        foreach (var root in roots)
+        {
+            if (!Directory.Exists(root)) continue;
+            foreach (var dir in Directory.EnumerateDirectories(root))
+            {
+                if (IsInstallerWorkDir(dir)) continue;
+                if (string.Equals(ReadInfoJsonId(dir), modId, StringComparison.OrdinalIgnoreCase))
+                    return dir;
+            }
+        }
+        return null;
     }
 
+    // Same set ModDiscoveryService skips: half-finished install steps, not a mod.
+    private static bool IsInstallerWorkDir(string dir)
+    {
+        var name = Path.GetFileName(dir);
+        return name.EndsWith(".staging", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".backup", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".update_staging", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".update_backup", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ReadInfoJsonId(string folder)
+    {
+        var infoPath = InfoJsonLocator.Locate(folder);
+        if (infoPath == null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(infoPath),
+                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+                if (prop.Name.Equals("Id", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                    return prop.Value.GetString();
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // An unreadable Info.json can't be matched to an Id.
+        }
+        return null;
+    }
+
+    /// <summary>The mod's folder when it holds mod files a modpack can bundle, else null.</summary>
+    private static string? FindBundleableModFolder(string gamePath, string modId)
+    {
+        var modFolder = FindModFolder(gamePath, modId);
+        if (modFolder == null) return null;
+        // A placeholder has no mod files; profile.json already carries its id and links.
+        if (InfoJsonLocator.Locate(modFolder) == null && ModPlaceholder.Locate(modFolder) != null) return null;
+        return modFolder;
+    }
+
+    public IReadOnlyList<ZipExportCandidate> GetZipExportCandidates(ModProfile profile, string gamePath)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<ZipExportCandidate>();
+        foreach (var mod in profile.Mods)
+        {
+            if (string.IsNullOrEmpty(mod.ModId) || !seen.Add(mod.ModId)) continue;
+            var bundleable = PathSafety.IsValidModId(mod.ModId) && FindBundleableModFolder(gamePath, mod.ModId) != null;
+            result.Add(new ZipExportCandidate(
+                mod.ModId,
+                string.IsNullOrWhiteSpace(mod.DisplayName) ? mod.ModId : mod.DisplayName,
+                string.IsNullOrEmpty(mod.Version) ? null : mod.Version,
+                HasDownloadSource: !string.IsNullOrEmpty(mod.RepositoryUrl),
+                IsActive: mod.IsActive,
+                IsBundleable: bundleable));
+        }
+        return result;
+    }
+
+    public IReadOnlyList<string> ListBundledModFolders(string extractedPackDir, ModProfile profile)
+    {
+        var modsDir = Path.Combine(extractedPackDir, "mods");
+        if (!Directory.Exists(modsDir)) return [];
+
+        // Folders the profile does not list are left out.
+        var listed = profile.Mods.Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Directory.GetDirectories(modsDir)
+            .Where(folder => listed.Contains(Path.GetFileName(folder)))
+            .ToList();
+    }
 
     public ModProfile? ReadModpackProfile(string zipPath)
     {

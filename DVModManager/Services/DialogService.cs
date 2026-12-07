@@ -371,6 +371,124 @@ public class DialogService : IDialogService
         return result;
     }
 
+    public async Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return null;
+
+        var tcs = new TaskCompletionSource<IReadOnlySet<string>?>();
+        var boxes = new List<(string ModId, CheckBox Box)>();
+        var hintBrush = new SolidColorBrush(Color.Parse("#a6adc8"));
+
+        var list = new StackPanel { Spacing = 6 };
+        foreach (var mod in mods)
+        {
+            var hintKey = !mod.IsBundleable ? "export.mods.not_installed"
+                : !mod.HasDownloadSource ? "export.mods.no_download"
+                : mod.IsActive ? "export.mods.downloads"
+                : "export.mods.inactive_not_downloaded";
+            var box = new CheckBox
+            {
+                IsChecked = mod.SelectedByDefault,
+                // A mod without local files has nothing to bundle.
+                IsEnabled = mod.IsBundleable,
+                Margin = new Avalonia.Thickness(8, 0, 0, 0),
+                Content = new StackPanel
+                {
+                    Spacing = 1,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = string.IsNullOrEmpty(mod.Version) ? mod.DisplayName : $"{mod.DisplayName}  v{mod.Version}",
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        new TextBlock
+                        {
+                            Text = _loc.GetString(hintKey),
+                            Foreground = hintBrush,
+                            FontSize = 11,
+                            TextWrapping = TextWrapping.Wrap
+                        }
+                    }
+                }
+            };
+            boxes.Add((mod.ModId, box));
+            list.Children.Add(box);
+        }
+
+        void SetAll(bool value)
+        {
+            foreach (var (_, box) in boxes)
+                if (box.IsEnabled) box.IsChecked = value;
+        }
+
+        var selectAllBtn = new Button { Content = _loc.GetString("export.mods.select_all"), Padding = new Avalonia.Thickness(8, 2), FontSize = 11 };
+        var selectNoneBtn = new Button { Content = _loc.GetString("export.mods.select_none"), Padding = new Avalonia.Thickness(8, 2), FontSize = 11 };
+        selectAllBtn.Click += (_, _) => SetAll(true);
+        selectNoneBtn.Click += (_, _) => SetAll(false);
+
+        var sections = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = _loc.GetString("export.mods.message"),
+                    TextWrapping = TextWrapping.Wrap
+                },
+                new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 8,
+                    Children = { selectAllBtn, selectNoneBtn }
+                },
+                list
+            }
+        };
+
+        var exportBtn = new Button { Content = _loc.GetString("profile.button_export"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+        exportBtn.Click += (_, _) => tcs.TrySetResult(boxes
+            .Where(c => c.Box.IsEnabled && c.Box.IsChecked == true)
+            .Select(c => c.ModId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+        cancelBtn.Click += (_, _) => tcs.TrySetResult(null);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Spacing = 12,
+            Margin = new Avalonia.Thickness(0, 16, 0, 0),
+            Children = { exportBtn, cancelBtn }
+        };
+
+        // Buttons dock to the bottom so a long list scrolls instead of pushing them off-screen.
+        var content = new DockPanel { Margin = new Avalonia.Thickness(20) };
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
+        content.Children.Add(buttons);
+        content.Children.Add(new ScrollViewer { Content = sections });
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("export.mods.title"),
+            Width = 480,
+            MaxHeight = 640,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = content
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(null);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
     public async Task<ImportConflictChoice> ShowImportConflictAsync(string profileName)
     {
         var owner = GetDialogOwner();

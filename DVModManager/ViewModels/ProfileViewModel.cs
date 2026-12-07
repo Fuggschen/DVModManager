@@ -97,9 +97,21 @@ public partial class ProfileViewModel : ViewModelBase
             return;
         }
 
-        // ZIP: a full modpack, or a JSON export that carries settings (profile.json + config/ only).
-        var includeMods = choice == ExportOption.Zip;
-        if (includeMods)
+        var gamePath = _settings.Settings.GamePath;
+        if (string.IsNullOrEmpty(gamePath)) return;
+
+        // ZIP: a modpack with the mods the user picks, or a JSON export that carries settings
+        // (profile.json + config/ only). profile.json lists every mod either way.
+        IReadOnlySet<string> bundled = new HashSet<string>();
+        if (choice == ExportOption.Zip && SelectedProfile.Mods.Count > 0)
+        {
+            var selected = await _dialogService.ShowZipModSelectionAsync(
+                _profileService.GetZipExportCandidates(SelectedProfile, gamePath));
+            if (selected == null) return;
+            bundled = selected;
+        }
+
+        if (bundled.Count > 0)
         {
             var confirmed = await _dialogService.ConfirmAsync(
                 _loc.GetString("export.zip_warning.title"),
@@ -107,15 +119,13 @@ public partial class ProfileViewModel : ViewModelBase
             if (!confirmed) return;
         }
 
-        var gamePath = _settings.Settings.GamePath;
-        if (string.IsNullOrEmpty(gamePath)) return;
-
-        var zipPath = await _dialogService.SaveFileAsync(exportTitle,
-            _loc.GetString(includeMods ? "file.filter.zip_modpack" : "file.filter.zip_profile_settings"),
+        var filter = bundled.Count == 0 && includeSettings ? "file.filter.zip_profile_settings" : "file.filter.zip_modpack";
+        var zipPath = await _dialogService.SaveFileAsync(exportTitle, _loc.GetString(filter),
             ["zip"], SelectedProfile.Name + ".zip");
         if (zipPath == null) return;
 
-        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath, includeMods, includeSettings);
+        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath,
+            includeMods: bundled.Count > 0, includeSettings, bundled);
     }
 
     [RelayCommand]
