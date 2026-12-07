@@ -480,6 +480,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 }
             }
 
+            // Once per start, not per refresh: the renames would trigger the folder watcher.
+            if (!IsGameRunning)
+                await _modInstall.RepairLegacyConflictFoldersAsync(_settings.Settings.GamePath!);
+
             await RefreshModsAsync();
             await RefreshProfileListAsync();
 

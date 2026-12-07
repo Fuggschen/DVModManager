@@ -26,4 +26,10 @@ public interface IModInstallService
     /// <paramref name="requiredVersion"/> set, installs nothing unless the zip holds that mod in that version.
     /// </summary>
     Task<IReadOnlyList<ModInfo>> DownloadAndInstallFromUrlAsync(string downloadUrl, string gamePath, string storagePath, IProgress<double>? progress = null, string? expectedModId = null, string? requiredVersion = null, CancellationToken ct = default);
+    /// <summary>
+    /// Gives folders that older versions named <c>{name}.conflict-{stamp}</c> their mod's plain Id,
+    /// or moves them to the conflicts backup when another folder holds that Id. False when skipped
+    /// because another operation is running.
+    /// </summary>
+    Task<bool> RepairLegacyConflictFoldersAsync(string gamePath);
 }
