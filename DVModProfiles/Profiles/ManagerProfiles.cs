@@ -190,13 +190,7 @@ public static class ManagerProfiles
             }
         }
 
-        List<string> sorted = [.. found.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.OrdinalIgnoreCase)];
-        if (!sorted.Contains(ManagerStorage.DefaultProfileName, StringComparer.Ordinal))
-        {
-            sorted.Insert(0, ManagerStorage.DefaultProfileName);
-        }
-
-        return sorted;
+        return [.. found.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.OrdinalIgnoreCase)];
     }
 
     private static string? ResolveConfigDir()
