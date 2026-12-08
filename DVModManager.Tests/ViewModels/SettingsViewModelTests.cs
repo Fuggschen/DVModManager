@@ -71,7 +71,7 @@ public class SettingsViewModelTests : IDisposable
     {
         var gameDetection = new GameDetectionService(NullLogger<GameDetectionService>.Instance);
         var dialogService = new DummyDialogService();
-        var vm = new SettingsViewModel(dialogService, gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService());
+        var vm = new SettingsViewModel(dialogService, gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService(), NullLogger<SettingsViewModel>.Instance);
 
         var originalSettings = new AppSettings
         {
@@ -121,7 +121,7 @@ public class SettingsViewModelTests : IDisposable
     {
         var gameDetection = new GameDetectionService(NullLogger<GameDetectionService>.Instance);
         var dialogService = new DummyDialogService();
-        var vm = new SettingsViewModel(dialogService, gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService());
+        var vm = new SettingsViewModel(dialogService, gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService(), NullLogger<SettingsViewModel>.Instance);
 
         Assert.Contains("en", vm.AvailableLanguages);
         Assert.Contains("de", vm.AvailableLanguages);
@@ -143,7 +143,7 @@ public class SettingsViewModelTests : IDisposable
         var settings = TestData.CreateSettingsService(_workDir);
         settings.Settings.GamePath = "/path/to/game";
         var loader = new StubLoaderService();
-        var vm = new SettingsViewModel(dialogService, gameDetection, settings, loader, new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService());
+        var vm = new SettingsViewModel(dialogService, gameDetection, settings, loader, new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService(), NullLogger<SettingsViewModel>.Instance);
         vm.Load(settings.Settings);
 
         vm.LoaderMethod = "Assembly";
@@ -160,7 +160,7 @@ public class SettingsViewModelTests : IDisposable
     public void Load_And_Apply_MapsRuntimeChannel(string stored, string expected)
     {
         var gameDetection = new GameDetectionService(NullLogger<GameDetectionService>.Instance);
-        var vm = new SettingsViewModel(new DummyDialogService(), gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService());
+        var vm = new SettingsViewModel(new DummyDialogService(), gameDetection, TestData.CreateSettingsService(_workDir), new StubLoaderService(), new StubUmmFeedService(), CreateStorageMove(), new StubRuntimeService(), NullLogger<SettingsViewModel>.Instance);
 
         vm.Load(new AppSettings { MonoRuntimeChannel = stored });
         Assert.Equal(expected, vm.RuntimeChannel);

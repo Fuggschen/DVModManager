@@ -146,6 +146,13 @@ public class GitHubModsService : IGitHubModsService
                 ChangelogUrl = mod.Repository
             };
         }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            // A moved or broken releases file in the mod's repository, repeated on every
+            // update check, so one line without the stack trace.
+            _logger.LogWarning("Update check for {Id} failed, {Url}: {Reason}", mod.Id, mod.Repository, ex.Message);
+            return null;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching releases JSON for {Id} from {Url}", mod.Id, mod.Repository);
@@ -194,6 +201,11 @@ public class GitHubModsService : IGitHubModsService
             }
 
             _logger.LogWarning("Version {Version} of {Id} not listed in {Url}", version, modId, repositoryUrl);
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            _logger.LogWarning("Resolving {Id} v{Version} failed, {Url}: {Reason}", modId, version, repositoryUrl, ex.Message);
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

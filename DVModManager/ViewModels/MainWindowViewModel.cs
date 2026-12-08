@@ -116,10 +116,15 @@ public partial class MainWindowViewModel : ViewModelBase
             var status = _loaderService.GetStatus(gamePath);
             if (status.IsInstalled) return;
 
+            _logger.LogInformation("UMM loader not installed, asking to install it");
             var confirmed = await _dialogService.ConfirmAsync(
                 _localization.GetString("loader.install_confirm.title"),
                 _localization.GetString("loader.install_confirm.message"));
-            if (!confirmed) return;
+            if (!confirmed)
+            {
+                _logger.LogInformation("UMM loader install declined");
+                return;
+            }
 
             SetBusy(_localization.GetString("busy.installing_loader"));
             var ok = await _loaderService.InstallAsync(gamePath);
@@ -214,6 +219,8 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             // Snap back so the dropdown never shows a profile that was not applied;
             // re-picking it would otherwise be a no-op since the value didn't change.
+            _logger.LogInformation("Switch to profile {Name} blocked, {Reason}", value,
+                IsGameRunning ? "the game is running" : "another operation is running");
             StatusMessage = _localization.GetString(
                 IsGameRunning ? "status.game_running_locked" : "status.profile_switch_blocked");
             var active = _settings.Settings.ActiveProfileName;
@@ -459,6 +466,8 @@ public partial class MainWindowViewModel : ViewModelBase
         try
         {
             await _settings.LoadAsync();
+            _logger.LogInformation("DV Mod Manager {Version} started on {OS}",
+                AppVersion, System.Runtime.InteropServices.RuntimeInformation.OSDescription);
             
             // Apply language from persisted settings
             if (!string.IsNullOrEmpty(_settings.Settings.Language))
@@ -472,15 +481,21 @@ public partial class MainWindowViewModel : ViewModelBase
                 _settings.Settings.GamePath = _gameDetection.DetectGamePath();
                 if (_settings.Settings.GamePath != null)
                 {
+                    _logger.LogInformation("Game detected at {Path}", _settings.Settings.GamePath);
                     StatusMessage = _localization.GetString("status.detected_game", _settings.Settings.GamePath);
                     await _settings.SaveAsync();
                 }
                 else
                 {
+                    _logger.LogInformation("Game path not set and the game was not detected, asking for the game folder");
                     StatusMessage = _localization.GetString("status.game_path_not_set");
                     await PromptGamePathAsync();
                     return;
                 }
+            }
+            else
+            {
+                _logger.LogInformation("Game path {Path}", _settings.Settings.GamePath);
             }
 
             // Once per start, not per refresh: the renames would trigger the folder watcher.
@@ -489,6 +504,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
             await RefreshModsAsync();
             await RefreshProfileListAsync();
+            _logger.LogInformation("{Active} active and {Inactive} inactive mod(s), profile {Profile}",
+                ActiveMods.Count, AvailableMods.Count, _settings.Settings.ActiveProfileName);
 
             if (_settings.Settings.AutoCheckUpdatesOnStartup)
                 _ = CheckUpdatesAsync();
@@ -500,6 +517,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "Startup failed");
             StatusMessage = _localization.GetString("status.startup_error", ex.Message);
         }
     }
@@ -515,6 +533,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var checkedTargets = AvailableMods.Where(m => m.IsChecked).ToList();
         if (checkedTargets.Count >= 2)
         {
+            _logger.LogInformation("Activating {Count} checked mod(s)", checkedTargets.Count);
             SetBusy(_localization.GetString("status.activating_group", checkedTargets.Count));
             int activated = 0;
             var blocked = new List<(ModItemViewModel Mod, List<string> Missing)>();
@@ -536,6 +555,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 .Where(b => !activatedAnyway.Contains(b.Mod))
                 .Select(b => $"{b.Mod.DisplayName} (missing: {string.Join(", ", b.Missing)})")
                 .ToList();
+            LogActivationResult(activated, checkedTargets.Count, missingDeps);
             StatusMessage = missingDeps.Count > 0
                 ? _localization.GetString("status.activated_simple_missing_deps", activated, checkedTargets.Count, string.Join("; ", missingDeps))
                 : _localization.GetString("status.activated_simple", activated, checkedTargets.Count);
@@ -549,6 +569,7 @@ public partial class MainWindowViewModel : ViewModelBase
             if (group == null) return;
             var targets = AvailableMods.Where(m => group.ModIds.Contains(m.Id)).ToList();
             if (targets.Count == 0) return;
+            _logger.LogInformation("Activating {Count} mod(s) of group {Group}", targets.Count, group.Name);
             SetBusy(_localization.GetString("status.activating_group", targets.Count));
             int activated = 0;
             var blocked = new List<(ModItemViewModel Mod, List<string> Missing)>();
@@ -570,6 +591,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 .Where(b => !activatedAnyway.Contains(b.Mod))
                 .Select(b => $"{b.Mod.DisplayName} (missing: {string.Join(", ", b.Missing)})")
                 .ToList();
+            LogActivationResult(activated, targets.Count, missingDeps);
             StatusMessage = missingDeps.Count > 0
                 ? _localization.GetString("status.activated_simple_missing_deps", activated, targets.Count, string.Join("; ", missingDeps))
                 : _localization.GetString("status.activated_count", activated, targets.Count, group.Name);
@@ -582,6 +604,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var mod = SelectedMod;
         var displayName = mod.DisplayName;
 
+        _logger.LogInformation("Activating {ModId}", mod.Id);
         // Try to auto-activate any inactive dependencies first (recursive BFS)
         SetBusy(_localization.GetString("status.resolving_dependencies", displayName));
         var trulyMissing = await AutoActivateDependenciesAsync(mod);
@@ -589,6 +612,9 @@ public partial class MainWindowViewModel : ViewModelBase
         if (trulyMissing.Count > 0)
         {
             var activatedAnyway = await HandleMissingDependenciesAsync([(mod, trulyMissing)]);
+            if (activatedAnyway.Count == 0)
+                _logger.LogInformation("{ModId} left inactive, missing dependencies: {Missing}",
+                    mod.Id, string.Join(", ", trulyMissing));
             StatusMessage = activatedAnyway.Count > 0
                 ? _localization.GetString("status.activated", displayName)
                 : _localization.GetString("status.missing_dependencies", displayName, string.Join(", ", trulyMissing));
@@ -620,6 +646,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var checkedTargets = ActiveMods.Where(m => m.IsChecked).ToList();
         if (checkedTargets.Count >= 2)
         {
+            _logger.LogInformation("Deactivating {Count} checked mod(s)", checkedTargets.Count);
             SetBusy(_localization.GetString("status.deactivating_group", checkedTargets.Count));
             int deactivated = 0;
             foreach (var target in checkedTargets)
@@ -628,6 +655,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 if (success) { target.SyncFromModel(); MoveToInactive(target); deactivated++; }
             }
             ClearBusy();
+            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, checkedTargets.Count);
             StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, checkedTargets.Count);
             return;
         }
@@ -639,6 +667,7 @@ public partial class MainWindowViewModel : ViewModelBase
             if (group == null) return;
             var targets = ActiveMods.Where(m => group.ModIds.Contains(m.Id)).ToList();
             if (targets.Count == 0) return;
+            _logger.LogInformation("Deactivating {Count} mod(s) of group {Group}", targets.Count, group.Name);
             SetBusy(_localization.GetString("status.deactivating_group", targets.Count));
             int deactivated = 0;
             foreach (var target in targets)
@@ -647,6 +676,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 if (success) { target.SyncFromModel(); MoveToInactive(target); deactivated++; }
             }
             ClearBusy();
+            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, targets.Count);
             StatusMessage = _localization.GetString("status.deactivated_count", deactivated, targets.Count, group.Name);
             return;
         }
@@ -657,6 +687,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var selectedVm = SelectedMod;
         var dn = selectedVm.DisplayName;
 
+        _logger.LogInformation("Deactivating {ModId}", selectedVm.Id);
         SetBusy(_localization.GetString("status.deactivating_mod", dn));
         var success2 = await _modInstall.DeactivateModAsync(selectedVm.ModInfo, _settings.Settings.GamePath);
         ClearBusy();
@@ -679,7 +710,13 @@ public partial class MainWindowViewModel : ViewModelBase
         var paths = await _dialogService.OpenFilesAsync(
             _localization.GetString("install.button.tooltip"),
             _localization.GetString("file.filter.mod_archives"), ["zip", "json"]);
-        if (paths.Count == 0 || _settings.Settings.GamePath == null) return;
+        if (paths.Count == 0)
+        {
+            _logger.LogInformation("Install from file cancelled");
+            return;
+        }
+        if (_settings.Settings.GamePath == null) return;
+        _logger.LogInformation("Install from file: {Files}", string.Join(", ", paths.Select(Path.GetFileName)));
 
         // If a single JSON file was selected, treat as profile import
         if (paths.Count == 1 && Path.GetExtension(paths[0]).Equals(".json", StringComparison.OrdinalIgnoreCase))
@@ -727,6 +764,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
         await RefreshModsAsync();
         ClearBusy();
+        _logger.LogInformation(
+            "Install finished: {Installed} mod(s) installed, {Failed} archive(s) failed, {Declined} declined",
+            installedNames.Count, failedCount, declinedCount);
 
         // A declined multi-mod archive is not a failure; nothing to report for it.
         if (installedNames.Count == 0 && failedCount == 0) return;
@@ -755,6 +795,8 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_settings.Settings.GamePath == null) return;
         // File drops come from outside the app and bypass the commands' CanModify check.
         if (!CanModifyFromDrop()) return;
+        _logger.LogInformation("Dropped on the {Panel} panel: {Files}", activate ? "active" : "available",
+            string.Join(", ", archivePaths.Select(Path.GetFileName)));
 
         var (modArchives, profileToApply) = await ImportModpacksAsync(archivePaths);
         if (modArchives.Count > 0) await InstallDroppedModArchivesAsync(modArchives, _settings.Settings.GamePath, activate);
@@ -843,6 +885,9 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         ClearBusy();
+        _logger.LogInformation(
+            "Install finished: {Installed} mod(s) installed, {Activated} activated, {Failed} archive(s) failed, {Declined} declined",
+            installedNames.Count, activatedNames.Count, failedCount, declinedCount);
 
         // A declined multi-mod archive is not a failure; nothing to report for it.
         if (installedNames.Count == 0 && failedCount == 0) return;
@@ -913,6 +958,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_settings.Settings.GamePath == null || mods.Count == 0) return;
         if (!CanModifyFromDrop()) return;
 
+        _logger.LogInformation("Activating {Count} dragged mod(s)", mods.Count);
         SetBusy(_localization.GetString("status.activating_group", mods.Count));
         int activated = 0;
         var missingDeps = new List<string>();
@@ -952,6 +998,7 @@ public partial class MainWindowViewModel : ViewModelBase
             ClearBusy();
         }
 
+        LogActivationResult(activated, mods.Count, missingDeps);
         StatusMessage = missingDeps.Count > 0
             ? _localization.GetString("status.activated_simple_missing_deps", activated, mods.Count, string.Join("; ", missingDeps))
             : _localization.GetString("status.activated_simple", activated, mods.Count);
@@ -965,6 +1012,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_settings.Settings.GamePath == null || mods.Count == 0) return;
         if (!CanModifyFromDrop()) return;
 
+        _logger.LogInformation("Deactivating {Count} dragged mod(s)", mods.Count);
         SetBusy(_localization.GetString("status.deactivating_group", mods.Count));
         int deactivated = 0;
 
@@ -987,6 +1035,7 @@ public partial class MainWindowViewModel : ViewModelBase
             ClearBusy();
         }
 
+        _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, mods.Count);
         StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, mods.Count);
     }
 
@@ -999,10 +1048,16 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (IsGameRunning)
         {
+            _logger.LogInformation("Drop ignored, the game is running");
             StatusMessage = _localization.GetString("status.game_running_locked");
             return false;
         }
-        return !IsBusy && !_isApplyingProfile && !_isImportingModpack;
+        if (IsBusy || _isApplyingProfile || _isImportingModpack)
+        {
+            _logger.LogInformation("Drop ignored, another operation is running");
+            return false;
+        }
+        return true;
     }
 
     private bool CanInstallCompanion() => !IsCompanionModInstalled || IsCompanionModInactive;
@@ -1029,6 +1084,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 .FirstOrDefault(m => string.Equals(m.Id, CompanionModId, StringComparison.OrdinalIgnoreCase));
             if (companion != null)
             {
+                _logger.LogInformation("Activating companion mod {ModId}", CompanionModId);
                 SetBusy(_localization.GetString("busy.activating_companion"));
                 var ok = await _modInstall.ActivateModAsync(companion.ModInfo, _settings.Settings.GamePath);
                 if (ok)
@@ -1048,6 +1104,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         // Otherwise, download and install
+        _logger.LogInformation("Installing companion mod {ModId}", CompanionModId);
         SetBusy(_localization.GetString("busy.installing_companion"));
 
         try
@@ -1064,6 +1121,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var updateInfo = await _updateService.CheckUpdateAsync(stub, resolveCts.Token);
             if (updateInfo?.DownloadUrl == null)
             {
+                _logger.LogWarning("Companion mod install failed: no download found");
                 ClearBusy();
                 StatusMessage = _localization.GetString("status.companion_install_failed");
                 return;
@@ -1133,8 +1191,13 @@ public partial class MainWindowViewModel : ViewModelBase
             _localization.GetString("dialog.uninstall_title"),
             _localization.GetString("dialog.uninstall_message", displayName));
 
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Uninstall of {ModId} cancelled", modId);
+            return;
+        }
 
+        _logger.LogInformation("Uninstalling {ModId}", modId);
         SetBusy(_localization.GetString("busy.uninstalling_mod", displayName));
         var success = await _modInstall.UninstallModAsync(
             selectedVm.ModInfo, _settings.Settings.GamePath, _settings.Settings.StoragePath, hardDelete: false);
@@ -1157,6 +1220,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private Task StartGameAsync()
     {
+        _logger.LogInformation("Starting the game through Steam");
         Helpers.PlatformHelper.Open("steam://launch/588030/dialog");
         StatusMessage = _localization.GetString("status.game_starting");
         return Task.CompletedTask;
@@ -1170,9 +1234,15 @@ public partial class MainWindowViewModel : ViewModelBase
         var allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
         if (allMods.Count == 0) return;
 
+        _logger.LogInformation("Checking {Count} mod(s) for updates", allMods.Count);
         SetBusy(_localization.GetString("status.checking_updates"));
         var updates = await _updateService.CheckAllUpdatesAsync(allMods);
         ClearBusy();
+        if (updates.Count == 0)
+            _logger.LogInformation("All mods up to date");
+        else
+            _logger.LogInformation("{Count} update(s) available: {Updates}", updates.Count,
+                string.Join(", ", updates.Select(u => $"{u.ModId} {u.CurrentVersion} -> {u.LatestVersion}")));
 
         foreach (var update in updates)
         {
@@ -1202,10 +1272,14 @@ public partial class MainWindowViewModel : ViewModelBase
             var url = update.ChangelogUrl ?? update.DownloadUrl;
             if (!string.IsNullOrEmpty(url))
                 Helpers.PlatformHelper.Open(url);
+            _logger.LogInformation("Update of {ModId} to v{Version} needs a manual download, opened its page",
+                selectedVm.Id, update.LatestVersion);
             StatusMessage = _localization.GetString("status.update_opened", displayName, update.LatestVersion);
             return;
         }
 
+        _logger.LogInformation("Updating {ModId} from v{FromVersion} to v{Version}",
+            selectedVm.Id, selectedVm.Version, update.LatestVersion);
         SetBusy(_localization.GetString("status.updating", displayName, update.LatestVersion));
         var progress = new Progress<double>(p =>
             BusyMessage = _localization.GetString("busy.update_progress", displayName, p));
@@ -1245,7 +1319,12 @@ public partial class MainWindowViewModel : ViewModelBase
         var confirmed = await _dialogService.ConfirmAsync(
             _localization.GetString("dialog.update_all_title"),
             _localization.GetString("dialog.update_all_message", modsWithUpdates.Count));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Update all cancelled");
+            return;
+        }
+        _logger.LogInformation("Updating {Count} mod(s)", modsWithUpdates.Count);
 
         int updated = 0;
         foreach (var mod in modsWithUpdates)
@@ -1266,6 +1345,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         ClearBusy();
         await RefreshModsAsync();
+        _logger.LogInformation("Updated {Done} of {Count} mod(s)", updated, modsWithUpdates.Count);
         StatusMessage = _localization.GetString("status.updated_n_total", updated, modsWithUpdates.Count);
     }
 
@@ -1278,6 +1358,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
         var displayName = SelectedMod.DisplayName;
         var modId = SelectedMod.Id;
+        _logger.LogInformation("Rolling back {ModId} from v{FromVersion} to v{Version}",
+            modId, SelectedMod.Version, version);
         SetBusy(_localization.GetString("status.rolling_back", displayName, version));
         var success = await _modInstall.RollbackToVersionAsync(
             modId, version, _settings.Settings.GamePath, _settings.Settings.StoragePath);
@@ -1304,7 +1386,11 @@ public partial class MainWindowViewModel : ViewModelBase
         var confirmed = await _dialogService.ConfirmAsync(
             _localization.GetString("dialog.delete_version_title"),
             _localization.GetString("dialog.delete_version_message", version.Version, mod.DisplayName));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Deleting cached version {Version} of {ModId} cancelled", version.Version, mod.Id);
+            return;
+        }
 
         // A rollback may have started while the dialog was open and be reading this archive
         if (IsBusy) return;
@@ -1312,6 +1398,7 @@ public partial class MainWindowViewModel : ViewModelBase
         try
         {
             await _versionCache.DeleteVersionAsync(mod.Id, version.Version, _settings.Settings.StoragePath);
+            _logger.LogInformation("Deleted cached version {Version} of {ModId}", version.Version, mod.Id);
             StatusMessage = _localization.GetString("status.version_deleted", version.Version, mod.DisplayName);
         }
         catch (Exception ex)
@@ -1363,7 +1450,12 @@ public partial class MainWindowViewModel : ViewModelBase
         var confirmed = await _dialogService.ConfirmAsync(
             _localization.GetString("dialog.unload_all_title"),
             _localization.GetString("dialog.unload_all_message", active.Count));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Deactivate all cancelled");
+            return;
+        }
+        _logger.LogInformation("Deactivating all {Count} active mod(s)", active.Count);
 
         SetBusy(_localization.GetString("busy.unloading_all"));
         int done = 0;
@@ -1375,6 +1467,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         ClearBusy();
         await RefreshModsAsync();
+        _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", done, active.Count);
         StatusMessage = _localization.GetString("status.deactivated_simple", done, active.Count);
     }
 
@@ -1386,9 +1479,14 @@ public partial class MainWindowViewModel : ViewModelBase
         // IsBusy drops between phases while dialogs are open, so it can't stop a second
         // apply, or one started while a modpack import installs, from moving the same mod
         // folders concurrently. Manage Profiles stays usable during an import's busy phase.
-        if (_isApplyingProfile) return;
+        if (_isApplyingProfile)
+        {
+            _logger.LogInformation("Apply of profile {Name} ignored, another apply is running", profileName);
+            return;
+        }
         if (_isImportingModpack)
         {
+            _logger.LogInformation("Apply of profile {Name} blocked by a modpack import", profileName);
             StatusMessage = _localization.GetString("status.profile_switch_blocked");
             return;
         }
@@ -1427,7 +1525,11 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_settings.Settings.GamePath == null) return;
 
         var profile = await _profileService.GetProfileAsync(profileName, _settings.Settings.ProfilesPath);
-        if (profile == null) return;
+        if (profile == null)
+        {
+            _logger.LogWarning("Profile {Name} not found", profileName);
+            return;
+        }
 
         var allMods = AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
         var diff = _profileService.ComputeDiff(profile, allMods);
@@ -1443,18 +1545,26 @@ public partial class MainWindowViewModel : ViewModelBase
                 await _settings.SaveAsync();
             }
             if (await SyncPlaceholdersAsync(profile)) await RefreshModsAsync();
+            _logger.LogInformation("Profile {Name} is already applied", profileName);
             StatusMessage = _localization.GetString("status.profile_already_applied");
             return;
         }
 
+        _logger.LogInformation(
+            "Applying profile {Name}: {Activate} to activate, {Deactivate} to deactivate, {Rollback} rollback(s), {Download} download(s), {Redownload} version change(s)",
+            profileName, diff.ToActivate.Count, diff.ToDeactivate.Count, diff.ToRollback.Count,
+            diff.ToDownload.Count, diff.ToRedownload.Count);
         var keepVersion = await _dialogService.ShowProfileApplyOverviewAsync(profileName, overview);
         if (keepVersion == null)
         {
+            _logger.LogInformation("Applying profile {Name} cancelled at the overview", profileName);
             // Snap the dropdown back so it never shows a profile that was not applied.
             SelectedProfileName = _settings.Settings.ActiveProfileName;
             StatusMessage = _localization.GetString("status.profile_apply_cancelled", profileName);
             return;
         }
+        if (keepVersion.Count > 0)
+            _logger.LogInformation("Keeping the installed version of {ModIds}", string.Join(", ", keepVersion));
 
         var failures = new List<string>();
         var downloadFailures = new List<(string ModId, string? HomePageUrl)>();
@@ -1591,6 +1701,11 @@ public partial class MainWindowViewModel : ViewModelBase
         if (await SyncPlaceholdersAsync(profile)) await RefreshModsAsync();
 
         var failureCount = failures.Count + downloadFailures.Count;
+        if (failureCount == 0)
+            _logger.LogInformation("Applied profile {Name}", profileName);
+        else
+            _logger.LogWarning("Applied profile {Name} with {Count} failure(s): {Failures}", profileName, failureCount,
+                string.Join("; ", failures.Concat(downloadFailures.Select(f => "download " + f.ModId))));
         StatusMessage = failureCount == 0
             ? _localization.GetString("status.profile_applied", profileName)
             : _localization.GetString("status.profile_applied_with_failures", profileName, failureCount);
@@ -1726,7 +1841,12 @@ public partial class MainWindowViewModel : ViewModelBase
             _localization.GetString("dialog.remove_title"),
             _localization.GetString("dialog.remove_message", displayName));
 
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Removing {ModId} cancelled", modId);
+            return;
+        }
+        _logger.LogInformation("Removing {ModId} from the list", modId);
 
         // Try to delete the folder from disk if it still exists
         if (_settings.Settings.GamePath != null)
@@ -1863,7 +1983,11 @@ public partial class MainWindowViewModel : ViewModelBase
         vm.Load(_settings.Settings);
         var dialog = new DVModManager.Views.SettingsDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
-        if (vm.Saved)
+        if (!vm.Saved)
+        {
+            _logger.LogInformation("Settings closed without saving");
+        }
+        else
         {
             var previousGamePath = _settings.Settings.GamePath;
             var previousLanguage = _settings.Settings.Language;
@@ -1877,7 +2001,12 @@ public partial class MainWindowViewModel : ViewModelBase
                 await MoveStorageAsync(previousStoragePath, newStoragePath);
 
             await _settings.SaveAsync();
-            
+            _logger.LogInformation("Settings saved");
+            if (_settings.Settings.GamePath != previousGamePath)
+                _logger.LogInformation("Game path changed from {Old} to {New}", previousGamePath, _settings.Settings.GamePath);
+            if (_settings.Settings.Language != previousLanguage)
+                _logger.LogInformation("Language changed from {Old} to {New}", previousLanguage, _settings.Settings.Language);
+
             // Apply language change if it changed
             if (_settings.Settings.Language != previousLanguage)
             {
@@ -1906,10 +2035,12 @@ public partial class MainWindowViewModel : ViewModelBase
         // Another operation may still be writing into the old storage folder
         if (IsBusy)
         {
+            _logger.LogWarning("Storage move to {Path} skipped, another operation is running", newPath);
             StatusMessage = _localization.GetString("status.storage_move_busy");
             return;
         }
 
+        _logger.LogInformation("Moving storage from {Old} to {New}", oldPath, newPath);
         SetBusy(_localization.GetString("busy.moving_storage", newPath, 0.0));
         var progress = new Progress<double>(p =>
             BusyMessage = _localization.GetString("busy.moving_storage", newPath, p));
@@ -1962,11 +2093,13 @@ public partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     private async Task<string?> ImportProfileFileAsync(string path, Action<string>? onImportStarted = null)
     {
+        _logger.LogInformation("Importing profile from {Path}", path);
         if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
         {
             var modpack = _profileService.ReadModpackProfile(path);
             if (modpack != null) return await ImportModpackAsync(path, modpack, onImportStarted);
 
+            _logger.LogWarning("{Path} is not a modpack", path);
             await _dialogService.ShowMessageAsync(_localization.GetString("dialog.import_failed"),
                 _localization.GetString("import.modpack.not_a_modpack", Path.GetFileName(path)));
             return null;
@@ -1976,7 +2109,11 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             var imported = await _profileService.ImportProfileAsync(path);
             var overwritesActive = await ResolveImportNameAsync(imported);
-            if (overwritesActive == null) return null;
+            if (overwritesActive == null)
+            {
+                _logger.LogInformation("Import of profile {Name} cancelled at the name conflict", imported.Name);
+                return null;
+            }
 
             await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
             await RefreshProfileListAsync();
@@ -2002,9 +2139,11 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task<string?> CreateProfileFromSaveAsync()
     {
         var title = _localization.GetString("savegame.title");
+        _logger.LogInformation("Creating a profile from a save");
         // Reading saves is fine while the game runs, but an apply or import is moving mod folders.
         if (IsBusy || _isApplyingProfile || _isImportingModpack)
         {
+            _logger.LogInformation("Profile from save blocked, another operation is running");
             await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.blocked"));
             return null;
         }
@@ -2012,6 +2151,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var gamePath = _settings.Settings.GamePath;
         if (string.IsNullOrEmpty(gamePath))
         {
+            _logger.LogInformation("Profile from save not possible, no game path set");
             await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_game_path"));
             return null;
         }
@@ -2019,12 +2159,17 @@ public partial class MainWindowViewModel : ViewModelBase
         var sessions = await _saveGames.ListSessionsAsync(_saveGames.GetSaveRoots(gamePath));
         if (sessions.Count == 0)
         {
+            _logger.LogInformation("Profile from save not possible, no saves found");
             await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_saves"));
             return null;
         }
 
         var picked = await _dialogService.ShowSaveGamePickerAsync(sessions);
-        if (picked == null) return null;
+        if (picked == null)
+        {
+            _logger.LogInformation("Profile from save cancelled at the save picker");
+            return null;
+        }
         var (session, save) = picked.Value;
 
         IReadOnlyList<SaveGameMod> savedMods;
@@ -2054,6 +2199,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (savedMods.Count == 0)
         {
+            _logger.LogInformation("Save {Path} lists no mods", save.FilePath);
             await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.no_mods"));
             return null;
         }
@@ -2062,17 +2208,24 @@ public partial class MainWindowViewModel : ViewModelBase
             await _modDiscovery.ScanAllModsAsync(gamePath), savedMods);
         var profile = built.Profile;
         var overwritesActive = await ResolveImportNameAsync(profile);
-        if (overwritesActive == null) return null;
+        if (overwritesActive == null)
+        {
+            _logger.LogInformation("Profile from save cancelled at the name conflict");
+            return null;
+        }
 
         // An apply or import may have started from the main window while the dialogs were open.
         if (IsBusy || _isApplyingProfile || _isImportingModpack)
         {
+            _logger.LogInformation("Profile from save blocked, another operation is running");
             await _dialogService.ShowMessageAsync(title, _localization.GetString("savegame.blocked"));
             return null;
         }
 
         await _profileService.SaveProfileAsync(profile, _settings.Settings.ProfilesPath);
         await RefreshProfileListAsync();
+        _logger.LogInformation("Created profile {Name} from save {Path}: {Count} mod(s) in the save, {NotInstalled} not installed",
+            profile.Name, save.FilePath, savedMods.Count, built.NotInstalled.Count);
         StatusMessage = _localization.GetString("status.profile_from_save", profile.Name);
         if (overwritesActive.Value) await ForgetActiveProfileAsync();
 
@@ -2121,6 +2274,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // this import installs into. Callers apply the profile only after this returns.
         if (_isApplyingProfile || _isImportingModpack)
         {
+            _logger.LogInformation("Modpack import of {Path} blocked, another apply or import is running", zipPath);
             await _dialogService.ShowMessageAsync(_localization.GetString("import.modpack.title"),
                 _localization.GetString("status.modpack_import_blocked"));
             return null;
@@ -2143,10 +2297,13 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         var gamePath = _settings.Settings.GamePath;
         if (string.IsNullOrEmpty(gamePath)) return null;
+        _logger.LogInformation("Importing modpack {Path} as profile {Name} ({Count} mod(s))",
+            zipPath, imported.Name, imported.Mods.Count);
 
         // The profile dialog and drag & drop bypass the command's CanModify check.
         if (IsGameRunning)
         {
+            _logger.LogInformation("Modpack import blocked, the game is running");
             await _dialogService.ShowMessageAsync(_localization.GetString("import.modpack.title"),
                 _localization.GetString("status.game_running_locked"));
             return null;
@@ -2157,10 +2314,17 @@ public partial class MainWindowViewModel : ViewModelBase
             && !await _dialogService.ConfirmAsync(
                 _localization.GetString("import.modpack.title"),
                 _localization.GetString("import.modpack.security_warning")))
+        {
+            _logger.LogInformation("Modpack import cancelled at the security warning");
             return null;
+        }
 
         var overwritesActive = await ResolveImportNameAsync(imported);
-        if (overwritesActive == null) return null;
+        if (overwritesActive == null)
+        {
+            _logger.LogInformation("Modpack import cancelled at the name conflict");
+            return null;
+        }
 
         IReadOnlyDictionary<string, byte[]> packSettings;
         try
@@ -2185,7 +2349,11 @@ public partial class MainWindowViewModel : ViewModelBase
                     .Select(id => (ModId: id, DisplayName: installed[id].EffectiveDisplayName))
                     .OrderBy(m => m.DisplayName, StringComparer.CurrentCultureIgnoreCase)
                     .ToList());
-                if (chosen == null) return null;
+                if (chosen == null)
+                {
+                    _logger.LogInformation("Modpack import cancelled at the settings overwrite choice");
+                    return null;
+                }
                 overwriteSettings = chosen;
             }
         }
@@ -2203,8 +2371,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
                 // Install only the bundled mods the profile lists. A partial pack leaves the rest
                 // to applying the profile, which downloads or adds a placeholder for them.
+                var bundledCount = 0;
                 foreach (var modFolder in _profileService.ListBundledModFolders(tempDir, imported))
                 {
+                    bundledCount++;
                     // Installing would replace the user's own copies of these files. The pack's
                     // Settings.xml was read above and is written below by the same rule as config/.
                     ModLocalFiles.DeleteFrom(modFolder, Path.GetFileName(modFolder));
@@ -2229,6 +2399,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 await _profileService.SaveProfileAsync(imported, _settings.Settings.ProfilesPath);
                 await RefreshModsAsync();
                 await RefreshProfileListAsync();
+                _logger.LogInformation(
+                    "Imported modpack {Name}: {Bundled} bundled mod(s) installed, settings written for {Written}, kept {Kept}, failed {Failed}",
+                    imported.Name, bundledCount, settingsResult?.Written.Count ?? 0, settingsResult?.Kept.Count ?? 0,
+                    settingsResult?.Failed.Count ?? 0);
                 StatusMessage = _localization.GetString("status.modpack_imported", imported.Name);
             }
             finally
@@ -2347,10 +2521,14 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private Task<bool> AskActivateImportedAsync(string profileName) =>
-        _dialogService.ConfirmAsync(
+    private async Task<bool> AskActivateImportedAsync(string profileName)
+    {
+        var activate = await _dialogService.ConfirmAsync(
             _localization.GetString("dialog.activate_imported_title"),
             _localization.GetString("dialog.activate_imported_message", profileName));
+        if (!activate) _logger.LogInformation("Imported profile {Name} saved without applying it", profileName);
+        return activate;
+    }
 
     // Compared like profile files, so "Default" and "default" are the same profile.
     private bool IsActiveProfile(string profileName) =>
@@ -2412,6 +2590,8 @@ public partial class MainWindowViewModel : ViewModelBase
         Dispatcher.UIThread.Post(() =>
         {
             IsGameRunning = running;
+            if (running) _logger.LogInformation("Game started, mod changes locked");
+            else _logger.LogInformation("Game exited");
             StatusMessage = running ? _localization.GetString("status.game_running_locked") : _localization.GetString("status.game_stopped_unlocked");
             ActivateSelectedModCommand.NotifyCanExecuteChanged();
             DeactivateSelectedModCommand.NotifyCanExecuteChanged();
@@ -2463,6 +2643,15 @@ public partial class MainWindowViewModel : ViewModelBase
         ActiveMods.Remove(vm);
         AvailableMods.Add(vm);
         ApplyFilters();
+    }
+
+    private void LogActivationResult(int activated, int total, IReadOnlyList<string> missingDeps)
+    {
+        if (missingDeps.Count > 0)
+            _logger.LogInformation("Activated {Done} of {Count} mod(s), left inactive for missing dependencies: {Missing}",
+                activated, total, string.Join("; ", missingDeps));
+        else
+            _logger.LogInformation("Activated {Done} of {Count} mod(s)", activated, total);
     }
 
     /// <summary>
@@ -2635,10 +2824,15 @@ public partial class MainWindowViewModel : ViewModelBase
         var path = await _dialogService.PickFolderAsync(_localization.GetString("dialog.select_game_folder"));
         if (path == null || !_gameDetection.ValidateGamePath(path))
         {
+            if (path == null)
+                _logger.LogInformation("Game folder selection cancelled");
+            else
+                _logger.LogWarning("{Path} is not a Derail Valley folder", path);
             await _dialogService.ShowMessageAsync(_localization.GetString("dialog.error"), _localization.GetString("dialog.invalid_game_path"));
             return;
         }
         _settings.Settings.GamePath = path;
+        _logger.LogInformation("Game path set to {Path}", path);
         await _settings.SaveAsync();
         await RefreshModsAsync();
     }
@@ -2690,6 +2884,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
             if (!IsNewerVersion(AppVersion, latestVersion)) return;
 
+            _logger.LogInformation("Manager update {Version} available, running {Current}", latestVersion, AppVersion);
             LatestManagerVersion = latestVersion;
             ManagerUpdateUrl = doc.RootElement.TryGetProperty("ReleaseUrl", out var ruProp)
                 ? ruProp.GetString() ?? ""
@@ -2736,6 +2931,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // Published build in a writable folder only; otherwise the release page is the way to update
         if (!_managerUpdate.CanSelfUpdate)
         {
+            _logger.LogInformation("Self-update not possible here, opening the release page of {Version}", LatestManagerVersion);
             OpenManagerReleasePage();
             return;
         }
@@ -2747,10 +2943,12 @@ public partial class MainWindowViewModel : ViewModelBase
             _localization.GetString("dialog.button.open_release_page"));
         if (!confirmed)
         {
+            _logger.LogInformation("Self-update declined, opening the release page of {Version}", LatestManagerVersion);
             OpenManagerReleasePage();
             return;
         }
 
+        _logger.LogInformation("Updating the manager from {Current} to {Version}", AppVersion, LatestManagerVersion);
         SetBusy(_localization.GetString("busy.manager_update_downloading", 0));
         var applied = false;
         try

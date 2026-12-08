@@ -64,12 +64,15 @@ public class ProfileService : IProfileService
         profile.LastModifiedAt = DateTime.UtcNow;
         var json = JsonSerializer.Serialize(profile, JsonOptions);
         await File.WriteAllTextAsync(GetProfileFilePath(profile.Name, profilesPath), json);
+        _logger.LogInformation("Saved profile {Name} with {Count} mod(s), {Active} active",
+            profile.Name, profile.Mods.Count, profile.Mods.Count(m => m.IsActive));
     }
 
     public Task DeleteProfileAsync(string name, string profilesPath)
     {
         var filePath = GetProfileFilePath(name, profilesPath);
         if (File.Exists(filePath)) File.Delete(filePath);
+        _logger.LogInformation("Deleted profile {Name}", name);
         return Task.CompletedTask;
     }
 
@@ -77,6 +80,7 @@ public class ProfileService : IProfileService
     {
         var json = JsonSerializer.Serialize(profile, JsonOptions);
         await File.WriteAllTextAsync(destinationFilePath, json);
+        _logger.LogInformation("Exported profile {Name} as JSON to {Path}", profile.Name, destinationFilePath);
         return destinationFilePath;
     }
 
@@ -137,6 +141,9 @@ public class ProfileService : IProfileService
                 }
             }
         });
+        _logger.LogInformation(
+            "Exported profile {Name} as ZIP to {Path} (mods bundled: {Bundled}, settings: {Settings})",
+            profile.Name, zipPath, includeMods ? bundledModIds?.Count ?? profile.Mods.Count : 0, includeSettings);
         return zipPath;
     }
 

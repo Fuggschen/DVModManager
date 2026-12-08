@@ -96,7 +96,7 @@ public class App : Application
         {
             b.AddConsole();
             b.AddProvider(new FileLoggerProvider(logDir, LogLevel.Debug));
-            b.SetMinimumLevel(LogLevel.Debug);
+            LoggingSetup.ConfigureFilters(b);
         });
 
         // HTTP — named clients so every consumer pools connections (M7) and the

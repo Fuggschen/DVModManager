@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DVModManager.Models;
 using DVModManager.Services;
+using Microsoft.Extensions.Logging;
 
 namespace DVModManager.ViewModels;
 
@@ -12,6 +13,7 @@ public partial class ProfileViewModel : ViewModelBase
     private readonly IDialogService _dialogService;
     private readonly ISettingsService _settings;
     private readonly ILocalizationService _loc;
+    private readonly ILogger<ProfileViewModel> _logger;
     private string _profilesPath = "";
 
     [ObservableProperty] private ObservableCollection<ModProfile> _profiles = [];
@@ -41,8 +43,9 @@ public partial class ProfileViewModel : ViewModelBase
     public Func<Task<string?>>? CreateProfileFromSave { get; set; }
 
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
-        ISettingsService settings, ILocalizationService loc)
+        ISettingsService settings, ILocalizationService loc, ILogger<ProfileViewModel> logger)
     {
+        _logger = logger;
         _profileService = profileService;
         _dialogService = dialogService;
         _settings = settings;
@@ -77,7 +80,11 @@ public partial class ProfileViewModel : ViewModelBase
         var confirmed = await _dialogService.ConfirmAsync(
             _loc.GetString("dialog.delete_profile_title"),
             _loc.GetString("dialog.delete_profile_message", SelectedProfile.Name));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Deleting profile {Name} cancelled", SelectedProfile.Name);
+            return;
+        }
 
         await _profileService.DeleteProfileAsync(SelectedProfile.Name, _profilesPath);
         Profiles.Remove(SelectedProfile);
@@ -92,13 +99,21 @@ public partial class ProfileViewModel : ViewModelBase
         var exportTitle = _loc.GetString("export.choose_format.title");
         var (choice, includeSettings) = await _dialogService.ShowExportOptionsAsync(exportTitle);
 
-        if (choice == ExportOption.Cancel) return;
+        if (choice == ExportOption.Cancel)
+        {
+            LogExportCancelled("format choice");
+            return;
+        }
 
         if (choice == ExportOption.Json && !includeSettings)
         {
             var path = await _dialogService.SaveFileAsync(exportTitle,
                 _loc.GetString("file.filter.json_profile"), ["json"], SelectedProfile.Name + ".json");
-            if (path == null) return;
+            if (path == null)
+            {
+                LogExportCancelled("file selection");
+                return;
+            }
             await _profileService.ExportProfileAsync(SelectedProfile, path);
             return;
         }
@@ -113,7 +128,11 @@ public partial class ProfileViewModel : ViewModelBase
         {
             var selected = await _dialogService.ShowZipModSelectionAsync(
                 _profileService.GetZipExportCandidates(SelectedProfile, gamePath));
-            if (selected == null) return;
+            if (selected == null)
+            {
+                LogExportCancelled("mod selection");
+                return;
+            }
             bundled = selected;
         }
 
@@ -122,17 +141,28 @@ public partial class ProfileViewModel : ViewModelBase
             var confirmed = await _dialogService.ConfirmAsync(
                 _loc.GetString("export.zip_warning.title"),
                 _loc.GetString("export.zip_warning.message"));
-            if (!confirmed) return;
+            if (!confirmed)
+            {
+                LogExportCancelled("bundling warning");
+                return;
+            }
         }
 
         var filter = bundled.Count == 0 && includeSettings ? "file.filter.zip_profile_settings" : "file.filter.zip_modpack";
         var zipPath = await _dialogService.SaveFileAsync(exportTitle, _loc.GetString(filter),
             ["zip"], SelectedProfile.Name + ".zip");
-        if (zipPath == null) return;
+        if (zipPath == null)
+        {
+            LogExportCancelled("file selection");
+            return;
+        }
 
         await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath,
             includeMods: bundled.Count > 0, includeSettings, bundled);
     }
+
+    private void LogExportCancelled(string step) =>
+        _logger.LogInformation("Export of profile {Name} cancelled at the {Step}", SelectedProfile?.Name, step);
 
     [RelayCommand]
     private async Task ImportAsync(Avalonia.Controls.Window dialog)
@@ -142,7 +172,11 @@ public partial class ProfileViewModel : ViewModelBase
         var path = await _dialogService.OpenFileAsync(
             _loc.GetString("dialog.import_profile"),
             _loc.GetString("file.filter.profile_or_modpack"), ["json", "zip"]);
-        if (path == null) return;
+        if (path == null)
+        {
+            _logger.LogInformation("Profile import cancelled at the file selection");
+            return;
+        }
 
         string? toActivate;
         IsImporting = true;

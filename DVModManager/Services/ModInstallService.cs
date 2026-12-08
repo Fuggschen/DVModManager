@@ -803,7 +803,7 @@ public class ModInstallService : IModInstallService
             // 5. Clean up downloaded zip after successful install
             try { File.Delete(downloadPath); } catch { /* best-effort */ }
 
-            _logger.LogInformation("Updated {Id} to v{Version}", mod.Id, target.Info.Version);
+            _logger.LogInformation("Updated {Id} from v{FromVersion} to v{Version}", mod.Id, mod.Version, target.Info.Version);
             return true;
         }
         catch (Exception ex)

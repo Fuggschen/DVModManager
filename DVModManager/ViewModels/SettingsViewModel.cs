@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DVModManager.Models;
 using DVModManager.Services;
+using Microsoft.Extensions.Logging;
 
 namespace DVModManager.ViewModels;
 
@@ -15,6 +16,7 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly IStorageMoveService _storageMove;
     private readonly IMonoRuntimeService _runtimeService;
     private readonly ILocalizationService? _localization;
+    private readonly ILogger<SettingsViewModel> _logger;
 
     public bool Saved { get; private set; }
 
@@ -51,8 +53,9 @@ public partial class SettingsViewModel : ViewModelBase
 
     public SettingsViewModel(IDialogService dialogService, IGameDetectionService gameDetection,
         ISettingsService settings, IUmmLoaderService loaderService, IUmmReleaseFeedService ummFeed,
-        IStorageMoveService storageMove, IMonoRuntimeService runtimeService)
+        IStorageMoveService storageMove, IMonoRuntimeService runtimeService, ILogger<SettingsViewModel> logger)
     {
+        _logger = logger;
         _dialogService = dialogService;
         _gameDetection = gameDetection;
         _settings = settings;
@@ -220,11 +223,13 @@ public partial class SettingsViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(GamePath)) return;
         if (_gameDetection.IsGameRunning())
         {
+            _logger.LogInformation("UMM loader install blocked, the game is running");
             await _dialogService.ShowMessageAsync(
                 L("settings.section.loader"), L("status.game_running_locked"));
             return;
         }
 
+        _logger.LogInformation("Installing the UMM loader with method {Method}", LoaderMethod);
         // The dropdown selection must take effect immediately: apply and persist
         // it before installing, so the install and the stored setting can never
         // diverge (Apply() only runs when the dialog is saved).
@@ -239,6 +244,8 @@ public partial class SettingsViewModel : ViewModelBase
                 L("dialog.import_umm_title"), L("file.filter.umm_package"), ["zip"]);
             if (zip != null)
                 ok = await _loaderService.InstallFromZipAsync(zip, GamePath);
+            else
+                _logger.LogInformation("Manual UMM package selection cancelled");
         }
 
         RefreshLoaderState();
@@ -256,6 +263,7 @@ public partial class SettingsViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(GamePath)) return;
         if (_gameDetection.IsGameRunning())
         {
+            _logger.LogInformation("UMM loader removal blocked, the game is running");
             await _dialogService.ShowMessageAsync(
                 L("settings.section.loader"), L("status.game_running_locked"));
             return;
@@ -263,7 +271,11 @@ public partial class SettingsViewModel : ViewModelBase
 
         var confirmed = await _dialogService.ConfirmAsync(
             L("loader.uninstall_confirm.title"), L("loader.uninstall_confirm.message"));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("UMM loader removal cancelled");
+            return;
+        }
 
         var ok = await _loaderService.UninstallAsync(GamePath);
         RefreshLoaderState();
@@ -364,6 +376,7 @@ public partial class SettingsViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(GamePath) || _runtimeStatus == null || _runtimeRelease == null) return;
         if (_gameDetection.IsGameRunning())
         {
+            _logger.LogInformation("Mono runtime install blocked, the game is running");
             await _dialogService.ShowMessageAsync(
                 L("settings.section.runtime"), L("status.game_running_locked"));
             return;
@@ -373,7 +386,12 @@ public partial class SettingsViewModel : ViewModelBase
         var label = $"{channel} {_runtimeRelease.Version}";
         var confirmed = await _dialogService.ConfirmAsync(L("runtime.install_confirm.title"),
             L("runtime.install_confirm.message", label));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Mono runtime install of {Runtime} cancelled", label);
+            return;
+        }
+        _logger.LogInformation("Installing Mono runtime {Runtime}", label);
 
         // Like the loader method: the dropdown selection takes effect with the install.
         _settings.Settings.MonoRuntimeChannel = RuntimeChannel;
@@ -394,11 +412,15 @@ public partial class SettingsViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(GamePath) || _runtimeStatus == null) return;
         if (_gameDetection.IsGameRunning())
         {
+            _logger.LogInformation("Mono runtime restore blocked, the game is running");
             await _dialogService.ShowMessageAsync(
                 L("settings.section.runtime"), L("status.game_running_locked"));
             return;
         }
 
+        _logger.LogInformation("Restoring the original Mono runtime");
+        if (!_runtimeStatus.BackupPresent)
+            _logger.LogWarning("No runtime backup to restore");
         var ok = _runtimeStatus.BackupPresent && await _runtimeService.RestoreOriginalAsync(GamePath);
         RefreshRuntimeState();
         await _dialogService.ShowMessageAsync(
@@ -420,6 +442,7 @@ public partial class SettingsViewModel : ViewModelBase
         };
         if (messageKey != null)
         {
+            _logger.LogInformation("Storage folder {Path} rejected: {Reason}", StoragePath, messageKey);
             await _dialogService.ShowMessageAsync(L("dialog.storage_move_title"), L(messageKey, StoragePath));
             return;
         }
