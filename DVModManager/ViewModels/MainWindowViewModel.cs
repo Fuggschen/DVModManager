@@ -2199,7 +2199,7 @@ public partial class MainWindowViewModel : ViewModelBase
             try
             {
                 await Task.Run(() =>
-                    System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, tempDir, overwriteFiles: true));
+                    ZipExtraction.ExtractToDirectory(zipPath, tempDir));
 
                 // Install only the bundled mods the profile lists. A partial pack leaves the rest
                 // to applying the profile, which downloads or adds a placeholder for them.

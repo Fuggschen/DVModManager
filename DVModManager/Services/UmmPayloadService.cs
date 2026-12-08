@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using DVModManager.Helpers;
 using DVModManager.Models;
 using Microsoft.Extensions.Logging;
 
@@ -235,7 +236,7 @@ public class UmmPayloadService : IUmmPayloadService
                 {
                     var dest = Path.Combine(targetDir, rel.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    entry.ExtractToFile(dest, true);
+                    ZipExtraction.ExtractEntry(entry, dest);
                 }
 
                 return DescribePayload(targetDir, version);

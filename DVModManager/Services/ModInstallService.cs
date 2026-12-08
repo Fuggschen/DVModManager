@@ -183,7 +183,7 @@ public class ModInstallService : IModInstallService
         var tempDir = Path.Combine(Path.GetTempPath(), "dvmm_" + Guid.NewGuid());
         try
         {
-            await Task.Run(() => SafeExtractToDirectory(archivePath, tempDir), ct);
+            await Task.Run(() => ZipExtraction.ExtractToDirectory(archivePath, tempDir), ct);
 
             // An archive may bundle several mods, one per top-level folder (#44)
             var staged = await ReadStagedModsAsync(tempDir, archivePath, ct);
@@ -546,7 +546,7 @@ public class ModInstallService : IModInstallService
                 await Task.Run(() =>
                 {
                     TryDeleteDirectory(stagingDir);
-                    SafeExtractToDirectory(archivePath, stagingDir);
+                    ZipExtraction.ExtractToDirectory(archivePath, stagingDir);
                 }, ct);
             }
             catch (Exception ex)
@@ -691,7 +691,7 @@ public class ModInstallService : IModInstallService
                 await Task.Run(() =>
                 {
                     if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
-                    SafeExtractToDirectory(downloadPath, stagingDir);
+                    ZipExtraction.ExtractToDirectory(downloadPath, stagingDir);
                 }, ct);
             }
             catch (Exception ex)
@@ -908,44 +908,6 @@ public class ModInstallService : IModInstallService
             CopyMissingFilesRecursive(destination, source);
             TryDeleteDirectory(destination);
             throw;
-        }
-    }
-
-    /// <summary>
-    /// Extracts a zip entry-by-entry, normalizing Windows-style <c>\</c> separators
-    /// in entry paths (which are not separators on Unix) and validating that every
-    /// destination stays inside <paramref name="destinationDir"/> (zip-slip) (H4).
-    /// </summary>
-    private static void SafeExtractToDirectory(string zipPath, string destinationDir)
-    {
-        Directory.CreateDirectory(destinationDir);
-        var rootFull = Path.GetFullPath(destinationDir);
-        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
-            rootFull += Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-        using var archive = ZipFile.OpenRead(zipPath);
-
-        foreach (var entry in archive.Entries)
-        {
-            // Normalize entry path: '\' → '/' then to the platform separator
-            var relative = entry.FullName.Replace('\\', '/');
-            while (relative.StartsWith('/')) relative = relative.TrimStart('/');
-
-            var destination = Path.GetFullPath(Path.Combine(rootFull, relative));
-            if (!destination.StartsWith(rootFull, comparison))
-                throw new InvalidOperationException($"Zip entry '{entry.FullName}' escapes extraction directory.");
-
-            if (string.IsNullOrEmpty(entry.Name)) // directory entry
-            {
-                Directory.CreateDirectory(destination);
-                continue;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            entry.ExtractToFile(destination, overwrite: true);
         }
     }
 

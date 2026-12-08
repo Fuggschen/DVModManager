@@ -35,6 +35,7 @@ public sealed class ModDiscoveryService : IModDiscoveryService
             foreach (var dir in Directory.GetDirectories(activeDir))
             {
                 if (IsInternalDir(dir)) continue;
+                RestoreOwnerAccess(dir);
                 var mod = await ParseModInfoAsync(dir, isActive: true);
                 if (mod != null) mods.Add(mod);
             }
@@ -45,6 +46,7 @@ public sealed class ModDiscoveryService : IModDiscoveryService
             foreach (var dir in Directory.GetDirectories(inactiveDir))
             {
                 if (IsInternalDir(dir)) continue;
+                RestoreOwnerAccess(dir);
                 var mod = await ParseModInfoAsync(dir, isActive: false);
                 if (mod != null) mods.Add(mod);
             }
@@ -52,6 +54,16 @@ public sealed class ModDiscoveryService : IModDiscoveryService
 
         RemoveReplacedPlaceholders(mods);
         return mods;
+    }
+
+    /// <summary>
+    /// Repairs mods extracted with a Windows attribute taken as their Unix mode (#62), which
+    /// leaves files the owner cannot read, Info.json included. Runs before the folder is parsed.
+    /// </summary>
+    private static void RestoreOwnerAccess(string dir)
+    {
+        if (!OperatingSystem.IsWindows())
+            ZipExtraction.RestoreOwnerAccess(dir);
     }
 
     /// <summary>
