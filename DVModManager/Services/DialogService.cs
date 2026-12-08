@@ -540,6 +540,68 @@ public class DialogService : IDialogService
         return result;
     }
 
+    public async Task<string?> ShowNewProfileNameAsync(string initialName)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return null;
+
+        var tcs = new TaskCompletionSource<string?>();
+
+        var nameBox = new TextBox { Text = initialName };
+        var okBtn = new Button { Content = _loc.GetString("dialog.button.ok"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = _loc.GetString("settings.button.cancel"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+
+        void UpdateOk() => okBtn.IsEnabled = !string.IsNullOrWhiteSpace(nameBox.Text);
+        UpdateOk();
+        nameBox.TextChanged += (_, _) => UpdateOk();
+        okBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(nameBox.Text)) tcs.TrySetResult(nameBox.Text.Trim());
+        };
+        cancelBtn.Click += (_, _) => tcs.TrySetResult(null);
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("dialog.new_profile_title"),
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new StackPanel
+            {
+                Margin = new Avalonia.Thickness(20),
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = _loc.GetString("dialog.new_profile_message"),
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    nameBox,
+                    new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                        Spacing = 12,
+                        Children = { okBtn, cancelBtn }
+                    }
+                }
+            }
+        };
+
+        dialog.Opened += (_, _) =>
+        {
+            nameBox.Focus();
+            nameBox.SelectAll();
+        };
+        dialog.Closing += (_, _) => tcs.TrySetResult(null);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
     public async Task<(SaveSession Session, SaveGameInfo Save)?> ShowSaveGamePickerAsync(IReadOnlyList<SaveSession> sessions)
     {
         var owner = GetDialogOwner();

@@ -43,12 +43,17 @@
                                Foreground="#cdd6f4"
                                FontSize="13" />
 
-                    <ComboBox ItemsSource="{Binding ProfileNames}"
-                              Text="{Binding SelectedProfileName, Mode=TwoWay}"
-                              IsEditable="True"
+                    <ComboBox ItemsSource="{Binding ProfileChoices}"
+                              SelectedItem="{Binding SelectedProfileChoice, Mode=TwoWay}"
                               MinWidth="160"
                               Background="#313244"
-                              BorderBrush="#45475a" />
+                              BorderBrush="#45475a">
+                        <ComboBox.DataTemplates>
+                            <DataTemplate DataType="vm:NewProfileEntry">
+                                <TextBlock Text="{conv:Localize profile.new_entry}" />
+                            </DataTemplate>
+                        </ComboBox.DataTemplates>
+                    </ComboBox>
 
                     <Button Content="{conv:Localize toolbar.save_profile}"
                             Command="{Binding SaveCurrentProfileCommand}"

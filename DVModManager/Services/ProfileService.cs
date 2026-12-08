@@ -454,6 +454,18 @@ public class ProfileService : IProfileService
     public Task<bool> ProfileExistsAsync(string name, string profilesPath) =>
         Task.FromResult(File.Exists(GetProfileFilePath(name, profilesPath)));
 
+    /// <summary>
+    /// Whether two names save to the same profile file. Case is ignored so "Default" and
+    /// "default" match on Linux too, where they would otherwise be two files.
+    /// </summary>
+    public static bool IsSameProfileFile(string a, string b) =>
+        string.Equals(ManagerStorage.ProfileFileName(a), ManagerStorage.ProfileFileName(b),
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The profile whose file a profile named <paramref name="name"/> would replace, if any.</summary>
+    public static ModProfile? FindByFileName(IEnumerable<ModProfile> profiles, string name) =>
+        profiles.FirstOrDefault(p => IsSameProfileFile(p.Name, name));
+
     public Task<string> GetUniqueProfileNameAsync(string name, string profilesPath)
     {
         var safeName = Path.GetFileNameWithoutExtension(ManagerStorage.ProfileFileName(name));

@@ -37,6 +37,11 @@ public interface IDialogService
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
     /// <summary>
+    /// Asks for the name of a new profile, prefilled with <paramref name="initialName"/>.
+    /// Returns the trimmed name, or null if the user cancelled.
+    /// </summary>
+    Task<string?> ShowNewProfileNameAsync(string initialName);
+    /// <summary>
     /// Lets the user pick one save: a session list (in the given order) and the session's saves.
     /// Returns null if the user cancelled.
     /// </summary>

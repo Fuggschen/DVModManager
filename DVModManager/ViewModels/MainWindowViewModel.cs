@@ -42,8 +42,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private string _statusMessage = "";
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private string _busyMessage = "";
-    [ObservableProperty] private string _selectedProfileName = ManagerStorage.DefaultProfileName;
+    [ObservableProperty] private string _selectedProfileName = "";
     [ObservableProperty] private ObservableCollection<string> _profileNames = [];
+    // The dropdown's items: the profile names, then NewProfileEntry.Instance.
+    [ObservableProperty] private ObservableCollection<object> _profileChoices = [];
+    [ObservableProperty] private object? _selectedProfileChoice;
     [ObservableProperty] private string _windowTitle = "DV Mod Manager";
     [ObservableProperty] private string _panelAvailableHeader = "Available Mods";
     [ObservableProperty] private string _panelActiveHeader = "Active Mods";
@@ -212,6 +215,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
     partial void OnSelectedProfileNameChanged(string value)
     {
+        ShowSelectedProfile();
+
         // Auto-apply when user picks an existing saved profile from the dropdown
         if (!ProfileNames.Contains(value) || value == _settings.Settings.ActiveProfileName) return;
 
@@ -230,6 +235,25 @@ public partial class MainWindowViewModel : ViewModelBase
 
         _ = ApplyProfileAsync(value);
     }
+
+    partial void OnSelectedProfileChoiceChanged(object? value)
+    {
+        // Null comes from the ComboBox while its items are rebuilt and changes nothing.
+        switch (value)
+        {
+            case string name:
+                SelectedProfileName = name;
+                break;
+            case NewProfileEntry:
+                // "New…" is not a profile, so the dropdown goes back to the selected one.
+                Dispatcher.UIThread.Post(ShowSelectedProfile);
+                _ = CreateProfileFromActiveModsAsync();
+                break;
+        }
+    }
+
+    private void ShowSelectedProfile() =>
+        SelectedProfileChoice = ProfileNames.Contains(SelectedProfileName) ? SelectedProfileName : null;
 
     private void ApplyFilters() => ApplyGroupedFilters(); // kept for call-sites not yet updated
 
@@ -1420,24 +1444,104 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private async Task SaveCurrentProfileAsync()
     {
-        if (string.IsNullOrWhiteSpace(SelectedProfileName))
+        // The selection can name an active profile whose file is gone, such as the
+        // "Default" fresh settings start with. Saving it would recreate a profile the
+        // dropdown does not list, so ask for a name instead.
+        if (!ProfileNames.Contains(SelectedProfileName))
         {
-            StatusMessage = _localization.GetString("status.profile_name_required");
+            await CreateProfileFromActiveModsAsync();
             return;
         }
 
+        await SaveActiveModsAsProfileAsync(SelectedProfileName);
+    }
+
+    /// <summary>
+    /// Saves the active mods as a profile of this name and makes it the active profile.
+    /// Nothing is installed or moved: the profile records the mods as they are.
+    /// </summary>
+    private async Task SaveActiveModsAsProfileAsync(string name)
+    {
         var activeMods = ActiveMods.Select(v => v.ModInfo).ToList();
         var profile = new ModProfile
         {
-            Name = SelectedProfileName,
+            Name = name,
             Mods = activeMods.Select(m => ProfileService.EntryFromInstalledMod(m, isActive: true)).ToList()
         };
 
         await _profileService.SaveProfileAsync(profile, _settings.Settings.ProfilesPath);
-        _settings.Settings.ActiveProfileName = SelectedProfileName;
+        // Set ActiveProfileName first so OnSelectedProfileNameChanged doesn't apply it.
+        _settings.Settings.ActiveProfileName = name;
+        SelectedProfileName = name;
         await _settings.SaveAsync();
         await RefreshProfileListAsync();
-        StatusMessage = _localization.GetString("status.profile_saved", SelectedProfileName);
+        StatusMessage = _localization.GetString("status.profile_saved", name);
+    }
+
+    /// <summary>
+    /// Asks for a name and saves the active mods as a new profile, which becomes the active one.
+    /// A taken name is only reused after the user agrees to overwrite that profile.
+    /// </summary>
+    private async Task CreateProfileFromActiveModsAsync()
+    {
+        if (IsNewProfileBlocked()) return;
+
+        var name = "";
+        try
+        {
+            var profilesPath = _settings.Settings.ProfilesPath;
+            while (true)
+            {
+                var input = await _dialogService.ShowNewProfileNameAsync(name);
+                if (input == null)
+                {
+                    _logger.LogInformation("New profile cancelled");
+                    return;
+                }
+                name = input;
+
+                // The list skips unreadable files, which the file check still catches.
+                var existing = ProfileService.FindByFileName(
+                    await _profileService.GetProfilesAsync(profilesPath), name);
+                if (existing == null && !await _profileService.ProfileExistsAsync(name, profilesPath)) break;
+                // Keep the stored spelling, or on Linux "default" would sit next to "Default.json".
+                var takenName = existing?.Name ?? name;
+
+                if (await _dialogService.ConfirmAsync(
+                        _localization.GetString("dialog.profile_exists_title"),
+                        _localization.GetString("dialog.profile_exists_message", takenName),
+                        _localization.GetString("dialog.button.overwrite"),
+                        _localization.GetString("settings.button.cancel")))
+                {
+                    name = takenName;
+                    break;
+                }
+                _logger.LogInformation("Overwriting profile {Name} declined", takenName);
+            }
+
+            // An apply or import may have started from the main window while the dialogs were open.
+            if (IsNewProfileBlocked()) return;
+
+            await SaveActiveModsAsProfileAsync(name);
+            _logger.LogInformation("New profile {Name} created from the current mods", name);
+        }
+        catch (Exception ex)
+        {
+            // Started fire-and-forget from the dropdown, so nothing above would see this.
+            _logger.LogError(ex, "Creating profile {Name} failed", name);
+            StatusMessage = _localization.GetString("status.profile_save_error", name);
+        }
+    }
+
+    private bool IsNewProfileBlocked()
+    {
+        if (!IsBusy && !IsGameRunning && !_isApplyingProfile && !_isImportingModpack) return false;
+
+        _logger.LogInformation("New profile blocked, {Reason}",
+            IsGameRunning ? "the game is running" : "another operation is running");
+        StatusMessage = _localization.GetString(
+            IsGameRunning ? "status.game_running_locked" : "status.profile_new_blocked");
+        return true;
     }
 
     [RelayCommand(CanExecute = nameof(CanModify))]
@@ -1528,6 +1632,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (profile == null)
         {
             _logger.LogWarning("Profile {Name} not found", profileName);
+            SelectedProfileName = _settings.Settings.ActiveProfileName;
             return;
         }
 
@@ -1952,26 +2057,35 @@ public partial class MainWindowViewModel : ViewModelBase
         var profiles = await _profileService.GetProfilesAsync(_settings.Settings.ProfilesPath);
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            // Snapshot before Clear() — Avalonia's editable ComboBox blanks its Text
-            // binding when ItemsSource is cleared, wiping SelectedProfileName.
             var current = SelectedProfileName;
 
+            // Only profiles with a file are listed. Clearing the choices makes the ComboBox
+            // report a null selection, which OnSelectedProfileChoiceChanged ignores.
             ProfileNames.Clear();
-            if (!profiles.Any(p => p.Name == ManagerStorage.DefaultProfileName))
-                ProfileNames.Add(ManagerStorage.DefaultProfileName);
-            foreach (var p in profiles) ProfileNames.Add(p.Name);
+            ProfileChoices.Clear();
+            foreach (var p in profiles)
+            {
+                ProfileNames.Add(p.Name);
+                ProfileChoices.Add(p.Name);
+            }
+            ProfileChoices.Add(NewProfileEntry.Instance);
 
-            // Restore only if the name still exists; otherwise fall back to the active profile
-            // (or "Default"). This handles the case where the currently-selected profile was deleted.
-            // No active profile stays blank: falling back to "Default" would apply it.
-            var active = _settings.Settings.ActiveProfileName;
-            if (!string.IsNullOrEmpty(current) && ProfileNames.Contains(current))
-                SelectedProfileName = current;
-            else if (string.IsNullOrEmpty(active))
-                SelectedProfileName = "";
-            else
-                SelectedProfileName = ProfileNames.Contains(active) ? active : ManagerStorage.DefaultProfileName;
+            SelectedProfileName = SelectedAfterRefresh(ProfileNames, current, _settings.Settings.ActiveProfileName);
+            // The name may be unchanged, which skips OnSelectedProfileNameChanged.
+            ShowSelectedProfile();
         });
+    }
+
+    /// <summary>
+    /// The profile to select once the list holds <paramref name="names"/>: the current one if it
+    /// is still listed (it may have been deleted), else the active one. An active profile without
+    /// a file, such as the "Default" fresh settings name, leaves the dropdown blank.
+    /// </summary>
+    internal static string SelectedAfterRefresh(IReadOnlyCollection<string> names, string? current, string? active)
+    {
+        if (!string.IsNullOrEmpty(current) && names.Contains(current)) return current;
+        if (!string.IsNullOrEmpty(active) && names.Contains(active)) return active;
+        return "";
     }
 
     // ── Settings ──────────────────────────────────────────────────────────────
@@ -2495,8 +2609,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task<bool?> ResolveImportNameAsync(ModProfile imported)
     {
         var profilesPath = _settings.Settings.ProfilesPath;
-        // The active profile can exist without a file (the implicit "Default"), so it is
-        // replaced even when there is no clash to ask about.
+        // The active profile name can point at no file (fresh settings name "Default"), so it
+        // is replaced even when there is no clash to ask about.
         if (!await _profileService.ProfileExistsAsync(imported.Name, profilesPath))
             return IsActiveProfile(imported.Name);
 
@@ -2532,9 +2646,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     // Compared like profile files, so "Default" and "default" are the same profile.
     private bool IsActiveProfile(string profileName) =>
-        string.Equals(ManagerStorage.ProfileFileName(profileName),
-            ManagerStorage.ProfileFileName(_settings.Settings.ActiveProfileName),
-            StringComparison.OrdinalIgnoreCase);
+        ProfileService.IsSameProfileFile(profileName, _settings.Settings.ActiveProfileName);
 
     /// <summary>
     /// Records that no profile is applied, for when the active profile's file was replaced

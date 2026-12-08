@@ -763,4 +763,22 @@ public class ProfileServiceTests
         Assert.Equal(42, b.NexusModId);
         Assert.Equal([new SaveGameMod("Missing", "3.0.0"), new SaveGameMod("Placeholder", "1.0.0")], result.NotInstalled);
     }
+
+    [Theory]
+    [InlineData("Default", "default", true)]
+    [InlineData("a:b", "a_b", true)]
+    [InlineData("Racing", "Racing 2", false)]
+    public void IsSameProfileFile_ComparesSavedFileNamesIgnoringCase(string a, string b, bool expected)
+    {
+        Assert.Equal(expected, ProfileService.IsSameProfileFile(a, b));
+    }
+
+    [Fact]
+    public void FindByFileName_ReturnsTheProfileWithTheStoredSpelling()
+    {
+        ModProfile[] profiles = [new() { Name = "Racing" }, new() { Name = "Default" }];
+
+        Assert.Equal("Default", ProfileService.FindByFileName(profiles, "default")?.Name);
+        Assert.Null(ProfileService.FindByFileName(profiles, "Freight"));
+    }
 }
