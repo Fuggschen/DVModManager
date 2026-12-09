@@ -540,15 +540,16 @@ public class DialogService : IDialogService
         return result;
     }
 
-    public async Task<RequiredByChoice> ShowRequiredByWarningAsync(string message)
+    public async Task<RequiredByChoice> ShowRequiredByWarningAsync(string message, bool inGame = false)
     {
         var owner = GetDialogOwner();
         if (owner == null) return RequiredByChoice.Cancel;
 
         var tcs = new TaskCompletionSource<RequiredByChoice>();
 
+        var allKey = inGame ? "dialog.button.disable_all_listed_in_game" : "dialog.button.deactivate_all_listed";
         var yesBtn = new Button { Content = _loc.GetString("dialog.button.yes"), Padding = new Avalonia.Thickness(16, 6) };
-        var allBtn = new Button { Content = _loc.GetString("dialog.button.deactivate_all_listed"), Padding = new Avalonia.Thickness(16, 6) };
+        var allBtn = new Button { Content = _loc.GetString(allKey), Padding = new Avalonia.Thickness(16, 6) };
         var noBtn = new Button { Content = _loc.GetString("dialog.button.no"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
 
         yesBtn.Click += (_, _) => tcs.TrySetResult(RequiredByChoice.DeactivateChosen);

@@ -42,8 +42,9 @@ public interface IDialogService
     /// <summary>
     /// Warns that the mods to deactivate are required by other active mods. Offers to
     /// deactivate only the chosen mods, to deactivate the listed dependents too, or to cancel.
+    /// With <paramref name="inGame"/> the buttons speak of disabling in-game instead.
     /// </summary>
-    Task<RequiredByChoice> ShowRequiredByWarningAsync(string message);
+    Task<RequiredByChoice> ShowRequiredByWarningAsync(string message, bool inGame = false);
     /// <summary>
     /// Asks for the name of a new profile, prefilled with <paramref name="initialName"/>.
     /// Returns the trimmed name, or null if the user cancelled.

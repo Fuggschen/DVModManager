@@ -471,10 +471,15 @@ public partial class MainWindowViewModel : ViewModelBase
     /// deactivate: <paramref name="targets"/>, plus every active mod that requires them,
     /// directly or through another one, if the user chose that. Returns null if the user
     /// cancelled. Shows nothing when no other active mod requires the targets.
+    /// With <paramref name="inGame"/> it asks about disabling the targets in-game instead,
+    /// and only active mods that are still enabled in-game count as dependents.
     /// </summary>
-    private async Task<List<ModItemViewModel>?> ConfirmDeactivationAsync(IReadOnlyList<ModItemViewModel> targets)
+    private async Task<List<ModItemViewModel>?> ConfirmDeactivationAsync(
+        IReadOnlyList<ModItemViewModel> targets, bool inGame = false)
     {
-        var active = ActiveModInfos();
+        var active = inGame
+            ? ActiveModInfos().Where(m => m.UmmEnabled).ToList()
+            : ActiveModInfos();
         var targetInfos = targets.Select(t => t.ModInfo).ToHashSet();
         var dependents = ModRequirements.FindDependentsRecursive(targetInfos, active);
         if (dependents.Count == 0) return targets.ToList();
@@ -504,22 +509,25 @@ public partial class MainWindowViewModel : ViewModelBase
                 string.Join(", ", indirect.Select(d => d.EffectiveDisplayName)));
 
         var choice = await _dialogService.ShowRequiredByWarningAsync(
-            _localization.GetString("dialog.required_by_message", list, separator));
+            _localization.GetString(inGame ? "dialog.required_by_message_in_game" : "dialog.required_by_message",
+                list, separator),
+            inGame);
+        var action = inGame ? "Disabling in-game" : "Deactivating";
         var chosenIds = string.Join(", ", targets.Select(t => t.Id));
         var requiredBySummary = string.Join("; ", logParts);
         switch (choice)
         {
             case RequiredByChoice.DeactivateChosen:
-                _logger.LogInformation("Deactivating {Mods} although other active mods require them: {RequiredBy}",
-                    chosenIds, requiredBySummary);
+                _logger.LogInformation("{Action} {Mods} although other active mods require them: {RequiredBy}",
+                    action, chosenIds, requiredBySummary);
                 return targets.ToList();
             case RequiredByChoice.DeactivateAll:
                 var dependentVms = ActiveMods.Where(m => dependents.Contains(m.ModInfo)).ToList();
-                _logger.LogInformation("Deactivating {Mods} together with the mods that require them: {Dependents}",
-                    chosenIds, string.Join(", ", dependentVms.Select(d => d.Id)));
+                _logger.LogInformation("{Action} {Mods} together with the mods that require them: {Dependents}",
+                    action, chosenIds, string.Join(", ", dependentVms.Select(d => d.Id)));
                 return targets.Concat(dependentVms).ToList();
             default:
-                _logger.LogInformation("Deactivating {Mods} cancelled: {RequiredBy}", chosenIds, requiredBySummary);
+                _logger.LogInformation("{Action} {Mods} cancelled: {RequiredBy}", action, chosenIds, requiredBySummary);
                 return null;
         }
     }
@@ -2949,17 +2957,32 @@ public partial class MainWindowViewModel : ViewModelBase
         if (gamePath == null || mod == null || !mod.IsActive || mod.IsMissing) return;
 
         var enable = !mod.UmmEnabled;
+        List<ModItemViewModel> targets = [mod];
+        if (!enable)
+        {
+            var confirmed = await ConfirmDeactivationAsync(targets, inGame: true);
+            if (confirmed == null) return;
+            targets = confirmed;
+        }
+
+        var changed = new List<string>();
+        var currentId = mod.Id;
         try
         {
-            await _ummParams.SetEnabledAsync(gamePath, mod.Id, enable);
-            mod.ModInfo.UmmEnabled = enable;
-            mod.UmmEnabled = enable;
+            foreach (var target in targets)
+            {
+                currentId = target.Id;
+                await _ummParams.SetEnabledAsync(gamePath, target.Id, enable);
+                target.ModInfo.UmmEnabled = enable;
+                target.UmmEnabled = enable;
+                changed.Add(target.DisplayName);
+            }
             StatusMessage = _localization.GetString(
-                enable ? "status.umm_enabled_set" : "status.umm_disabled_set", mod.DisplayName);
+                enable ? "status.umm_enabled_set" : "status.umm_disabled_set", string.Join(", ", changed));
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to write UMM params for {ModId}", mod.Id);
+            _logger.LogWarning(ex, "Failed to write UMM params for {ModId}", currentId);
             StatusMessage = _localization.GetString("status.umm_params_write_error", ex.Message);
         }
     }
