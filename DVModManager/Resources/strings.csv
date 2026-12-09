@@ -207,6 +207,7 @@ dialog.button.open_release_page,Open Release Page,Release-Seite öffnen,Ouvrir l
 busy.manager_update_downloading,Downloading update... {0}%,Update wird heruntergeladen… {0}%,Téléchargement de la mise à jour… {0}%,
 busy.manager_update_installing,Installing update...,Update wird installiert…,Installation de la mise à jour…,
 group.mod_count_format,{0} mod(s),{0} Mod(s),{0} mod(s),
+group.updates_available,Updates available,Updates verfügbar,Mises à jour disponibles,
 dialog.new_group,New Group,Neue Gruppe,Nouveau groupe,
 file.filter.mod_archives,Mod Archives & Profiles,Mod-Archive & Profile,Archives de mod & Profils,
 file.filter.json_profile,JSON Profile,JSON-Profil,Profil JSON,

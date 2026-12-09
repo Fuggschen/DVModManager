@@ -142,8 +142,13 @@
                                 <!-- Rename + Delete buttons -->
                                 <StackPanel Grid.Column="3"
                                             Orientation="Horizontal"
-                                            Spacing="2"
-                                            IsVisible="{Binding !IsRenaming}">
+                                            Spacing="2">
+                                    <StackPanel.IsVisible>
+                                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                            <Binding Path="!IsRenaming" />
+                                            <Binding Path="!IsUpdatesSection" />
+                                        </MultiBinding>
+                                    </StackPanel.IsVisible>
                                     <Button Command="{Binding BeginRenameCommand}"
                                             Background="Transparent"
                                             BorderThickness="0"

@@ -267,6 +267,25 @@ public partial class MainWindowViewModel : ViewModelBase
             vm.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
             vm.Author.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
+        void AddUpdatesSection(ObservableCollection<object> target, IEnumerable<ModItemViewModel> mods,
+            string filter, HashSet<string> collapsed, string panel)
+        {
+            var items = mods.Where(m => m.HasUpdate && Matches(m, filter)).ToList();
+            if (items.Count == 0) return;
+            var id = ModGroupHeaderViewModel.UpdatesSectionId;
+            var isCollapsed = collapsed.Contains(id);
+            target.Add(new ModGroupHeaderViewModel(
+                id, _localization.GetString("group.updates_available"), items.Count, isCollapsed, panel,
+                onRename: (_, _) => Task.CompletedTask,
+                onDelete: _ => Task.CompletedTask,
+                onToggle: ToggleGroupCollapseAsync));
+            foreach (var item in items)
+            {
+                item.GroupId = id;
+                if (!isCollapsed) target.Add(item);
+            }
+        }
+
         var groups   = _settings.Settings.ModGroups;
         var collapsedAvailable = _settings.Settings.CollapsedGroupIdsAvailable;
         var collapsedActive    = _settings.Settings.CollapsedGroupIdsActive;
@@ -284,6 +303,10 @@ public partial class MainWindowViewModel : ViewModelBase
         var groupedAvailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var groupedActive    = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // Mods with a pending update leave their group and sit in a section at the top.
+        AddUpdatesSection(newAvailable, AvailableMods, AvailableFilter, collapsedAvailable, "available");
+        AddUpdatesSection(newActive, ActiveMods, ActiveFilter, collapsedActive, "active");
+
         foreach (var group in groups)
         {
             bool isCollapsedAvail = collapsedAvailable.Contains(group.Id);
@@ -294,7 +317,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 if (availableById.TryGetValue(modId, out var vm))
                 {
-                    if (Matches(vm, AvailableFilter))
+                    if (!vm.HasUpdate && Matches(vm, AvailableFilter))
                     {
                         vm.GroupId = group.Id;
                         availItems.Add(vm);
@@ -330,7 +353,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 if (activeById.TryGetValue(modId, out var vm))
                 {
-                    if (Matches(vm, ActiveFilter))
+                    if (!vm.HasUpdate && Matches(vm, ActiveFilter))
                     {
                         vm.GroupId = group.Id;
                         activeItems.Add(vm);
@@ -352,7 +375,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // Ungrouped mods at the bottom
         foreach (var vm in AvailableMods)
         {
-            if (!groupedAvailable.Contains(vm.Id) && Matches(vm, AvailableFilter))
+            if (!groupedAvailable.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, AvailableFilter))
             {
                 vm.GroupId = null;
                 newAvailable.Add(vm);
@@ -360,7 +383,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         foreach (var vm in ActiveMods)
         {
-            if (!groupedActive.Contains(vm.Id) && Matches(vm, ActiveFilter))
+            if (!groupedActive.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, ActiveFilter))
             {
                 vm.GroupId = null;
                 newActive.Add(vm);
@@ -1445,6 +1468,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var vm = AvailableMods.Concat(ActiveMods).FirstOrDefault(m => m.Id == update.ModId);
             vm?.ApplyUpdate(update);
         }
+        if (updates.Count > 0) ApplyFilters();
 
         StatusMessage = updates.Count > 0
             ? _localization.GetString("status.updates_available", updates.Count)

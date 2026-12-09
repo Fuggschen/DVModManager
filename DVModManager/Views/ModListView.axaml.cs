@@ -603,6 +603,8 @@ public partial class ModListView : UserControl
             ModItemViewModel mvm        => mvm.GroupId,
             _                           => null
         };
+        // Mods join and leave the updates section on their own, so drops there change nothing
+        if (groupId == ModGroupHeaderViewModel.UpdatesSectionId) return;
         _ = vm.AssignModsToGroupAsync(payload.Select(m => m.Id), groupId);
     }
 
