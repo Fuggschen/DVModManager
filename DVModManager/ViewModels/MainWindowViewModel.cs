@@ -149,8 +149,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private IReadOnlyList<ModVersion> _selectedModVersionHistory = [];
     [ObservableProperty] private ModVersion? _selectedHistoryVersion;
 
-    partial void OnSelectedModChanged(ModItemViewModel? value) =>
+    partial void OnSelectedModChanged(ModItemViewModel? value)
+    {
         _ = LoadVersionHistoryForSelectedAsync(value);
+        UpdateRequirementState();
+    }
 
     private async Task LoadVersionHistoryForSelectedAsync(ModItemViewModel? mod)
     {
@@ -382,6 +385,114 @@ public partial class MainWindowViewModel : ViewModelBase
 
         FilteredAvailableMods = newAvailable;
         FilteredActiveMods    = newActive;
+        UpdateRequirementState();
+    }
+
+    // ── Requirements between mods ─────────────────────────────────────────────
+
+    /// <summary>Installed mods that require the selected mod, for the detail panel.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedModRequiredBy))]
+    private IReadOnlyList<RequiredByDisplayItem> _selectedModRequiredBy = [];
+    public bool HasSelectedModRequiredBy => SelectedModRequiredBy.Count > 0;
+    /// <summary>True while an active mod requires a mod that is not installed, inactive or too old.</summary>
+    [ObservableProperty] private bool _hasUnmetRequirements;
+    [ObservableProperty] private string _startGameTooltip = "";
+
+    private List<ModInfo> ActiveModInfos() => ActiveMods.Select(m => m.ModInfo).ToList();
+    private List<ModInfo> InactiveModInfos() => AvailableMods.Select(m => m.ModInfo).ToList();
+
+    /// <summary>Recomputes the Start Game warning and the selected mod's "Required by" list.</summary>
+    private void UpdateRequirementState()
+    {
+        HasUnmetRequirements = ModRequirements.FindUnmet(ActiveModInfos(), InactiveModInfos()).Count > 0;
+        StartGameTooltip = _localization.GetString(HasUnmetRequirements
+            ? "toolbar.start_game.tooltip_unmet"
+            : "toolbar.start_game.tooltip");
+
+        var selected = SelectedMod;
+        if (selected == null || selected.IsMissing || string.IsNullOrEmpty(selected.Id))
+        {
+            SelectedModRequiredBy = [];
+            return;
+        }
+        var active = ActiveModInfos().ToHashSet();
+        SelectedModRequiredBy = ModRequirements
+            .FindDependents(selected.Id, ActiveMods.Concat(AvailableMods).Select(m => m.ModInfo))
+            .Select(m => active.Contains(m)
+                ? new RequiredByDisplayItem(m.EffectiveDisplayName, true)
+                : new RequiredByDisplayItem(_localization.GetString("mod.name_inactive", m.EffectiveDisplayName), false))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Asks before deactivating mods that other active mods require. Returns the mods to
+    /// deactivate: <paramref name="targets"/>, plus every active mod that requires them,
+    /// directly or through another one, if the user chose that. Returns null if the user
+    /// cancelled. Shows nothing when no other active mod requires the targets.
+    /// </summary>
+    private async Task<List<ModItemViewModel>?> ConfirmDeactivationAsync(IReadOnlyList<ModItemViewModel> targets)
+    {
+        var active = ActiveModInfos();
+        var targetInfos = targets.Select(t => t.ModInfo).ToHashSet();
+        var dependents = ModRequirements.FindDependentsRecursive(targetInfos, active);
+        if (dependents.Count == 0) return targets.ToList();
+
+        // Mods deactivated in the same action don't count as dependents.
+        var direct = new HashSet<ModInfo>();
+        var lines = new List<string>();
+        var logParts = new List<string>();
+        foreach (var target in targets)
+        {
+            var requiredBy = ModRequirements.FindDependents(target.Id, active)
+                .Where(d => !targetInfos.Contains(d))
+                .ToList();
+            if (requiredBy.Count == 0) continue;
+            direct.UnionWith(requiredBy);
+            lines.Add("• " + _localization.GetString("dialog.required_by_line",
+                target.DisplayName, string.Join(", ", requiredBy.Select(d => d.EffectiveDisplayName))));
+            logParts.Add($"{target.Id} required by {string.Join(", ", requiredBy.Select(d => d.Id))}");
+        }
+
+        var separator = Environment.NewLine + Environment.NewLine;
+        var list = string.Join(Environment.NewLine, lines);
+        // The "deactivate all" button also takes mods that require a dependent, so list those too.
+        var indirect = dependents.Where(d => !direct.Contains(d)).ToList();
+        if (indirect.Count > 0)
+            list += separator + _localization.GetString("dialog.required_by_indirect",
+                string.Join(", ", indirect.Select(d => d.EffectiveDisplayName)));
+
+        var choice = await _dialogService.ShowRequiredByWarningAsync(
+            _localization.GetString("dialog.required_by_message", list, separator));
+        var chosenIds = string.Join(", ", targets.Select(t => t.Id));
+        var requiredBySummary = string.Join("; ", logParts);
+        switch (choice)
+        {
+            case RequiredByChoice.DeactivateChosen:
+                _logger.LogInformation("Deactivating {Mods} although other active mods require them: {RequiredBy}",
+                    chosenIds, requiredBySummary);
+                return targets.ToList();
+            case RequiredByChoice.DeactivateAll:
+                var dependentVms = ActiveMods.Where(m => dependents.Contains(m.ModInfo)).ToList();
+                _logger.LogInformation("Deactivating {Mods} together with the mods that require them: {Dependents}",
+                    chosenIds, string.Join(", ", dependentVms.Select(d => d.Id)));
+                return targets.Concat(dependentVms).ToList();
+            default:
+                _logger.LogInformation("Deactivating {Mods} cancelled: {RequiredBy}", chosenIds, requiredBySummary);
+                return null;
+        }
+    }
+
+    /// <summary>Deactivates each mod and moves it to Available. Returns how many succeeded.</summary>
+    private async Task<int> DeactivateEachAsync(IEnumerable<ModItemViewModel> mods)
+    {
+        int deactivated = 0;
+        foreach (var target in mods)
+        {
+            var success = await _modInstall.DeactivateModAsync(target.ModInfo, _settings.Settings.GamePath!);
+            if (success) { target.SyncFromModel(); MoveToInactive(target); deactivated++; }
+        }
+        return deactivated;
     }
 
     private ModGroupHeaderViewModel BuildHeader(ModGroup group, int count, bool isCollapsed, string panel) =>
@@ -670,17 +781,14 @@ public partial class MainWindowViewModel : ViewModelBase
         var checkedTargets = ActiveMods.Where(m => m.IsChecked).ToList();
         if (checkedTargets.Count >= 2)
         {
-            _logger.LogInformation("Deactivating {Count} checked mod(s)", checkedTargets.Count);
-            SetBusy(_localization.GetString("status.deactivating_group", checkedTargets.Count));
-            int deactivated = 0;
-            foreach (var target in checkedTargets)
-            {
-                var success = await _modInstall.DeactivateModAsync(target.ModInfo, _settings.Settings.GamePath);
-                if (success) { target.SyncFromModel(); MoveToInactive(target); deactivated++; }
-            }
+            var toDeactivate = await ConfirmDeactivationAsync(checkedTargets);
+            if (toDeactivate == null) return;
+            _logger.LogInformation("Deactivating {Count} checked mod(s)", toDeactivate.Count);
+            SetBusy(_localization.GetString("status.deactivating_group", toDeactivate.Count));
+            var deactivated = await DeactivateEachAsync(toDeactivate);
             ClearBusy();
-            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, checkedTargets.Count);
-            StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, checkedTargets.Count);
+            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, toDeactivate.Count);
+            StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count);
             return;
         }
 
@@ -691,17 +799,17 @@ public partial class MainWindowViewModel : ViewModelBase
             if (group == null) return;
             var targets = ActiveMods.Where(m => group.ModIds.Contains(m.Id)).ToList();
             if (targets.Count == 0) return;
-            _logger.LogInformation("Deactivating {Count} mod(s) of group {Group}", targets.Count, group.Name);
-            SetBusy(_localization.GetString("status.deactivating_group", targets.Count));
-            int deactivated = 0;
-            foreach (var target in targets)
-            {
-                var success = await _modInstall.DeactivateModAsync(target.ModInfo, _settings.Settings.GamePath);
-                if (success) { target.SyncFromModel(); MoveToInactive(target); deactivated++; }
-            }
+            var toDeactivate = await ConfirmDeactivationAsync(targets);
+            if (toDeactivate == null) return;
+            _logger.LogInformation("Deactivating {Count} mod(s) of group {Group}", toDeactivate.Count, group.Name);
+            SetBusy(_localization.GetString("status.deactivating_group", toDeactivate.Count));
+            var deactivated = await DeactivateEachAsync(toDeactivate);
             ClearBusy();
-            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, targets.Count);
-            StatusMessage = _localization.GetString("status.deactivated_count", deactivated, targets.Count, group.Name);
+            _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, toDeactivate.Count);
+            // Mods that require the group's mods may sit outside the group, so the group name only fits without them.
+            StatusMessage = toDeactivate.Count > targets.Count
+                ? _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count)
+                : _localization.GetString("status.deactivated_count", deactivated, toDeactivate.Count, group.Name);
             return;
         }
 
@@ -710,6 +818,22 @@ public partial class MainWindowViewModel : ViewModelBase
         // Snapshot before the first await — a refresh during the await can clear SelectedMod (M5)
         var selectedVm = SelectedMod;
         var dn = selectedVm.DisplayName;
+
+        if (ActiveMods.Contains(selectedVm))
+        {
+            var toDeactivate = await ConfirmDeactivationAsync([selectedVm]);
+            if (toDeactivate == null) return;
+            if (toDeactivate.Count > 1)
+            {
+                _logger.LogInformation("Deactivating {ModId} and {Count} mod(s) that require it", selectedVm.Id, toDeactivate.Count - 1);
+                SetBusy(_localization.GetString("status.deactivating_group", toDeactivate.Count));
+                var deactivated = await DeactivateEachAsync(toDeactivate);
+                ClearBusy();
+                _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, toDeactivate.Count);
+                StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count);
+                return;
+            }
+        }
 
         _logger.LogInformation("Deactivating {ModId}", selectedVm.Id);
         SetBusy(_localization.GetString("status.deactivating_mod", dn));
@@ -1036,6 +1160,10 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_settings.Settings.GamePath == null || mods.Count == 0) return;
         if (!CanModifyFromDrop()) return;
 
+        var confirmed = await ConfirmDeactivationAsync(mods.Where(m => m.IsActive).ToList());
+        if (confirmed == null) return;
+        mods = confirmed;
+
         _logger.LogInformation("Deactivating {Count} dragged mod(s)", mods.Count);
         SetBusy(_localization.GetString("status.deactivating_group", mods.Count));
         int deactivated = 0;
@@ -1211,17 +1339,30 @@ public partial class MainWindowViewModel : ViewModelBase
         var selectedVm = SelectedMod;
         var displayName = selectedVm.DisplayName;
         var modId = selectedVm.Id;
+        var message = _localization.GetString("dialog.uninstall_message", displayName);
+        var dependents = ActiveMods.Contains(selectedVm)
+            ? ModRequirements.FindDependents(modId, ActiveModInfos())
+            : [];
+        var dependentIds = string.Join(", ", dependents.Select(d => d.Id));
+        if (dependents.Count > 0)
+            message += Environment.NewLine + Environment.NewLine + _localization.GetString(
+                "dialog.uninstall_required_by", string.Join(", ", dependents.Select(d => d.EffectiveDisplayName)));
         var confirmed = await _dialogService.ConfirmAsync(
-            _localization.GetString("dialog.uninstall_title"),
-            _localization.GetString("dialog.uninstall_message", displayName));
+            _localization.GetString("dialog.uninstall_title"), message);
 
         if (!confirmed)
         {
-            _logger.LogInformation("Uninstall of {ModId} cancelled", modId);
+            if (dependents.Count > 0)
+                _logger.LogInformation("Uninstall of {ModId} cancelled: required by {Dependents}", modId, dependentIds);
+            else
+                _logger.LogInformation("Uninstall of {ModId} cancelled", modId);
             return;
         }
 
-        _logger.LogInformation("Uninstalling {ModId}", modId);
+        if (dependents.Count > 0)
+            _logger.LogInformation("Uninstalling {ModId} although {Dependents} require it", modId, dependentIds);
+        else
+            _logger.LogInformation("Uninstalling {ModId}", modId);
         SetBusy(_localization.GetString("busy.uninstalling_mod", displayName));
         var success = await _modInstall.UninstallModAsync(
             selectedVm.ModInfo, _settings.Settings.GamePath, _settings.Settings.StoragePath, hardDelete: false);
@@ -1242,12 +1383,43 @@ public partial class MainWindowViewModel : ViewModelBase
     // ── Start Game ────────────────────────────────────────────────────────────
 
     [RelayCommand]
-    private Task StartGameAsync()
+    private async Task StartGameAsync()
     {
+        var unmet = ModRequirements.FindUnmet(ActiveModInfos(), InactiveModInfos());
+        if (unmet.Count > 0)
+        {
+            var lines = unmet
+                .GroupBy(u => u.Mod)
+                .Select(g => $"• {g.Key.EffectiveDisplayName}: {string.Join(", ", g.Select(DescribeUnmet))}");
+            var separator = Environment.NewLine + Environment.NewLine;
+            var startAnyway = await _dialogService.ConfirmAsync(
+                _localization.GetString("dialog.unmet_title"),
+                _localization.GetString("dialog.unmet_message", string.Join(Environment.NewLine, lines), separator),
+                _localization.GetString("dialog.button.start_anyway"),
+                _localization.GetString("settings.button.cancel"));
+            var summary = string.Join("; ", unmet.Select(u => $"{u.Mod.Id} needs {u.RequiredId} ({u.Reason})"));
+            if (!startAnyway)
+            {
+                _logger.LogInformation("Start game cancelled, missing requirements: {Unmet}", summary);
+                return;
+            }
+            _logger.LogInformation("Started game with missing requirements: {Unmet}", summary);
+        }
+
         _logger.LogInformation("Starting the game through Steam");
         Helpers.PlatformHelper.Open("steam://launch/588030/dialog");
         StatusMessage = _localization.GetString("status.game_starting");
-        return Task.CompletedTask;
+    }
+
+    private string DescribeUnmet(UnmetRequirement u)
+    {
+        var name = u.Installed?.EffectiveDisplayName ?? u.RequiredId;
+        return u.Reason switch
+        {
+            UnmetReason.NotInstalled => _localization.GetString("unmet.not_installed", name),
+            UnmetReason.Inactive     => _localization.GetString("mod.name_inactive", name),
+            _                        => _localization.GetString("unmet.version_too_old", name, u.MinVersion, u.Installed?.Version)
+        };
     }
 
     // ── Updates ───────────────────────────────────────────────────────────────
@@ -2741,6 +2913,7 @@ public partial class MainWindowViewModel : ViewModelBase
         PanelAvailableHeader = _localization.GetString("panel.available");
         PanelActiveHeader = _localization.GetString("panel.active");
         UpdateAppVersionLabel();
+        UpdateRequirementState();
     }
 
     private void MoveToActive(ModItemViewModel vm)
@@ -2843,12 +3016,12 @@ public partial class MainWindowViewModel : ViewModelBase
             var req = queue.Dequeue();
             if (string.IsNullOrEmpty(req) || !processed.Add(req)) continue;
 
-            ParseRequirement(req, out var depId, out var minVersion);
+            ModRequirements.ParseRequirement(req, out var depId, out var minVersion);
 
             // Check if already active with a sufficient version
             if (activeMap.TryGetValue(depId, out var activeVersion))
             {
-                if (minVersion != null && !MeetsMinVersion(activeVersion, minVersion))
+                if (minVersion != null && !ModRequirements.MeetsMinVersion(activeVersion, minVersion))
                     trulyMissing.Add(req); // Active but version too old
                 continue;
             }
@@ -2856,7 +3029,7 @@ public partial class MainWindowViewModel : ViewModelBase
             if (inactiveMap.TryGetValue(depId, out var depVm))
             {
                 // If a minimum version is required, check the available version too
-                if (minVersion != null && !MeetsMinVersion(depVm.Version, minVersion))
+                if (minVersion != null && !ModRequirements.MeetsMinVersion(depVm.Version, minVersion))
                 {
                     trulyMissing.Add(req);
                     continue;
@@ -2894,41 +3067,6 @@ public partial class MainWindowViewModel : ViewModelBase
             ApplyFilters();
 
         return trulyMissing;
-    }
-
-    /// <summary>
-    /// Parses a UMM requirement string. Format: "ModId" or "ModId-Version".
-    /// The version is appended after the last hyphen that precedes a digit.
-    /// </summary>
-    private static void ParseRequirement(string requirement, out string modId, out string? minVersion)
-    {
-        modId = requirement;
-        minVersion = null;
-
-        // Find the last '-' followed by a digit (version separator)
-        for (int i = requirement.Length - 1; i > 0; i--)
-        {
-            if (requirement[i] == '-' && i + 1 < requirement.Length && char.IsDigit(requirement[i + 1]))
-            {
-                modId = requirement[..i];
-                minVersion = requirement[(i + 1)..];
-                return;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Returns true when <paramref name="installedVersion"/> meets or exceeds <paramref name="minVersion"/>.
-    /// Returns true if either version cannot be parsed (permissive fallback).
-    /// </summary>
-    private static bool MeetsMinVersion(string installedVersion, string minVersion)
-    {
-        if (Version.TryParse(installedVersion, out var installed) &&
-            Version.TryParse(minVersion, out var required))
-            return installed >= required;
-
-        // Cannot compare — permissive (don't block activation)
-        return true;
     }
 
     private async Task PromptGamePathAsync()

@@ -10,6 +10,9 @@ public record ExportChoice(ExportOption Option, bool IncludeSettings);
 
 public enum ImportConflictChoice { Overwrite, SaveAsNew, Cancel }
 
+/// <summary>Answer to deactivating mods that other active mods require.</summary>
+public enum RequiredByChoice { DeactivateChosen, DeactivateAll, Cancel }
+
 public interface IDialogService
 {
     void SetOwner(Window owner);
@@ -36,6 +39,11 @@ public interface IDialogService
     Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods);
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
+    /// <summary>
+    /// Warns that the mods to deactivate are required by other active mods. Offers to
+    /// deactivate only the chosen mods, to deactivate the listed dependents too, or to cancel.
+    /// </summary>
+    Task<RequiredByChoice> ShowRequiredByWarningAsync(string message);
     /// <summary>
     /// Asks for the name of a new profile, prefilled with <paramref name="initialName"/>.
     /// Returns the trimmed name, or null if the user cancelled.

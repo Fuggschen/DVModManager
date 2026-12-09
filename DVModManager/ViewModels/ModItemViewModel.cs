@@ -8,6 +8,9 @@ namespace DVModManager.ViewModels;
 
 public record DependencyDisplayItem(string Requirement, bool IsMissing);
 
+/// <summary>A mod that requires the selected one. <paramref name="Label"/> already marks inactive mods.</summary>
+public record RequiredByDisplayItem(string Label, bool IsActive);
+
 public partial class ModItemViewModel : ViewModelBase, IDisposable
 {
     private readonly ModInfo _modInfo;

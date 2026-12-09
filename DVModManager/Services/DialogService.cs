@@ -540,6 +540,57 @@ public class DialogService : IDialogService
         return result;
     }
 
+    public async Task<RequiredByChoice> ShowRequiredByWarningAsync(string message)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return RequiredByChoice.Cancel;
+
+        var tcs = new TaskCompletionSource<RequiredByChoice>();
+
+        var yesBtn = new Button { Content = _loc.GetString("dialog.button.yes"), Padding = new Avalonia.Thickness(16, 6) };
+        var allBtn = new Button { Content = _loc.GetString("dialog.button.deactivate_all_listed"), Padding = new Avalonia.Thickness(16, 6) };
+        var noBtn = new Button { Content = _loc.GetString("dialog.button.no"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+
+        yesBtn.Click += (_, _) => tcs.TrySetResult(RequiredByChoice.DeactivateChosen);
+        allBtn.Click += (_, _) => tcs.TrySetResult(RequiredByChoice.DeactivateAll);
+        noBtn.Click += (_, _) => tcs.TrySetResult(RequiredByChoice.Cancel);
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString("dialog.required_by_title"),
+            Width = 480,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new StackPanel
+            {
+                Margin = new Avalonia.Thickness(20),
+                Spacing = 16,
+                Children =
+                {
+                    new ScrollViewer
+                    {
+                        MaxHeight = 280,
+                        Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                        Spacing = 12,
+                        Children = { yesBtn, allBtn, noBtn }
+                    }
+                }
+            }
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(RequiredByChoice.Cancel);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
     public async Task<string?> ShowNewProfileNameAsync(string initialName)
     {
         var owner = GetDialogOwner();

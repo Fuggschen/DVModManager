@@ -13,6 +13,16 @@
         <conv:StringKeyConverter x:Key="LocalizeConverter" />
     </UserControl.Resources>
 
+    <UserControl.Styles>
+        <Style Selector="TextBlock.requiredBy">
+            <Setter Property="Foreground" Value="#a6adc8" />
+        </Style>
+        <!-- Same grey the app uses for inactive mods -->
+        <Style Selector="TextBlock.requiredBy.inactive">
+            <Setter Property="Foreground" Value="{StaticResource ModInactiveBrush}" />
+        </Style>
+    </UserControl.Styles>
+
     <!-- No selection placeholder -->
     <Panel>
         <TextBlock Text="{conv:Localize ui.select_mod_details}"
@@ -133,6 +143,30 @@
                                 <DataTemplate x:DataType="vm:DependencyDisplayItem">
                                     <TextBlock Text="{Binding Requirement}"
                                                Foreground="{Binding IsMissing, Converter={x:Static conv:DependencyColorConverter.Instance}}"
+                                               FontSize="11"
+                                               Margin="8,1,0,0" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- ── Required by ────────────────────────────────── -->
+                <Border Padding="16,8"
+                        BorderBrush="#313244"
+                        BorderThickness="0,0,0,1"
+                        IsVisible="{Binding HasSelectedModRequiredBy}">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="{conv:Localize mod.required_by}"
+                                   Foreground="#cdd6f4"
+                                   FontSize="12"
+                                   FontWeight="SemiBold" />
+                        <ItemsControl ItemsSource="{Binding SelectedModRequiredBy}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:RequiredByDisplayItem">
+                                    <TextBlock Text="{Binding Label}"
+                                               Classes="requiredBy"
+                                               Classes.inactive="{Binding !IsActive}"
                                                FontSize="11"
                                                Margin="8,1,0,0" />
                                 </DataTemplate>
