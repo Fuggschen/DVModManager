@@ -426,6 +426,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(HasSelectedModRequiredBy))]
     private IReadOnlyList<RequiredByDisplayItem> _selectedModRequiredBy = [];
     public bool HasSelectedModRequiredBy => SelectedModRequiredBy.Count > 0;
+    /// <summary>The selected mod's requirements and whether each is met, for the detail panel.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedModRequires))]
+    private IReadOnlyList<RequiresDisplayItem> _selectedModRequires = [];
+    public bool HasSelectedModRequires => SelectedModRequires.Count > 0;
     /// <summary>True while an active mod requires a mod that is not installed, inactive or too old.</summary>
     [ObservableProperty] private bool _hasUnmetRequirements;
     [ObservableProperty] private string _startGameTooltip = "";
@@ -445,8 +450,13 @@ public partial class MainWindowViewModel : ViewModelBase
         if (selected == null || selected.IsMissing || string.IsNullOrEmpty(selected.Id))
         {
             SelectedModRequiredBy = [];
+            SelectedModRequires = [];
             return;
         }
+        SelectedModRequires = ModRequirements
+            .Check(selected.ModInfo, ActiveModInfos(), InactiveModInfos())
+            .Select(s => new RequiresDisplayItem(DescribeRequirement(s), s.Reason == null))
+            .ToList();
         var active = ActiveModInfos().ToHashSet();
         SelectedModRequiredBy = ModRequirements
             .FindDependents(selected.Id, ActiveMods.Concat(AvailableMods).Select(m => m.ModInfo))
@@ -1495,14 +1505,18 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusMessage = _localization.GetString("status.game_starting");
     }
 
-    private string DescribeUnmet(UnmetRequirement u)
+    private string DescribeUnmet(UnmetRequirement u) =>
+        DescribeRequirement(new RequirementStatus(u.RequiredId, u.MinVersion, u.Installed, u.Reason));
+
+    private string DescribeRequirement(RequirementStatus s)
     {
-        var name = u.Installed?.EffectiveDisplayName ?? u.RequiredId;
-        return u.Reason switch
+        var name = s.Installed?.EffectiveDisplayName ?? s.RequiredId;
+        return s.Reason switch
         {
+            null                     => name,
             UnmetReason.NotInstalled => _localization.GetString("unmet.not_installed", name),
             UnmetReason.Inactive     => _localization.GetString("mod.name_inactive", name),
-            _                        => _localization.GetString("unmet.version_too_old", name, u.MinVersion, u.Installed?.Version)
+            _                        => _localization.GetString("unmet.version_too_old", name, s.MinVersion, s.Installed?.Version)
         };
     }
 
@@ -3037,9 +3051,6 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var (mod, missing) in blocked)
         {
             mod.State = ModState.MissingDependency;
-            mod.HasMissingDependency = true;
-            mod.MissingDependencyIds = new HashSet<string>(missing, StringComparer.OrdinalIgnoreCase);
-            mod.RefreshDisplayRequirements();
         }
 
         var separator = Environment.NewLine + Environment.NewLine;

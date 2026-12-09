@@ -10,6 +10,11 @@ public enum UnmetReason { NotInstalled, Inactive, VersionTooOld }
 /// <param name="Installed">The installed copy of the required mod, or null when it is not installed.</param>
 public record UnmetRequirement(ModInfo Mod, string RequiredId, UnmetReason Reason, string? MinVersion, ModInfo? Installed);
 
+/// <summary>One requirement of a mod, checked against the installed mods.</summary>
+/// <param name="Installed">The installed copy of the required mod, or null when it is not installed.</param>
+/// <param name="Reason">Why the requirement is not met, or null when it is.</param>
+public record RequirementStatus(string RequiredId, string? MinVersion, ModInfo? Installed, UnmetReason? Reason);
+
 /// <summary>
 /// Reads the UMM <c>Requirements</c> of mods: which mods require a given mod, and which
 /// requirements of the active mods are not met. Ids compare case-insensitively.
@@ -103,36 +108,54 @@ public static class ModRequirements
     /// </summary>
     public static List<UnmetRequirement> FindUnmet(IReadOnlyCollection<ModInfo> active, IReadOnlyCollection<ModInfo> inactive)
     {
-        // Indexer instead of ToDictionary: ids can be duplicated or empty.
-        var activeById = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in active)
-            if (!string.IsNullOrEmpty(m.Id) && !m.IsPlaceholder)
-                activeById[m.Id] = m;
-        var inactiveById = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in inactive)
-            if (!string.IsNullOrEmpty(m.Id) && !m.IsPlaceholder)
-                inactiveById[m.Id] = m;
+        var activeById = IndexById(active);
+        var inactiveById = IndexById(inactive);
 
         var unmet = new List<UnmetRequirement>();
         foreach (var mod in active)
         {
             if (mod.IsPlaceholder) continue;
-            foreach (var req in mod.Requirements)
-            {
-                if (string.IsNullOrEmpty(req)) continue;
-                ParseRequirement(req, out var id, out var minVersion);
-
-                if (activeById.TryGetValue(id, out var dep))
-                {
-                    if (minVersion != null && !MeetsMinVersion(dep.Version, minVersion))
-                        unmet.Add(new UnmetRequirement(mod, id, UnmetReason.VersionTooOld, minVersion, dep));
-                }
-                else if (inactiveById.TryGetValue(id, out var inactiveDep))
-                    unmet.Add(new UnmetRequirement(mod, id, UnmetReason.Inactive, minVersion, inactiveDep));
-                else
-                    unmet.Add(new UnmetRequirement(mod, id, UnmetReason.NotInstalled, minVersion, null));
-            }
+            foreach (var status in CheckEach(mod, activeById, inactiveById))
+                if (status.Reason is { } reason)
+                    unmet.Add(new UnmetRequirement(mod, status.RequiredId, reason, status.MinVersion, status.Installed));
         }
         return unmet;
+    }
+
+    /// <summary>
+    /// Every requirement of <paramref name="mod"/>, met or not, in the order it lists them.
+    /// Checked the same way as <see cref="FindUnmet"/>, whether <paramref name="mod"/> is active or not.
+    /// </summary>
+    public static List<RequirementStatus> Check(ModInfo mod, IReadOnlyCollection<ModInfo> active, IReadOnlyCollection<ModInfo> inactive) =>
+        CheckEach(mod, IndexById(active), IndexById(inactive)).ToList();
+
+    private static IEnumerable<RequirementStatus> CheckEach(
+        ModInfo mod, Dictionary<string, ModInfo> activeById, Dictionary<string, ModInfo> inactiveById)
+    {
+        foreach (var req in mod.Requirements)
+        {
+            if (string.IsNullOrEmpty(req)) continue;
+            ParseRequirement(req, out var id, out var minVersion);
+
+            if (activeById.TryGetValue(id, out var dep))
+            {
+                var tooOld = minVersion != null && !MeetsMinVersion(dep.Version, minVersion);
+                yield return new RequirementStatus(id, minVersion, dep, tooOld ? UnmetReason.VersionTooOld : null);
+            }
+            else if (inactiveById.TryGetValue(id, out var inactiveDep))
+                yield return new RequirementStatus(id, minVersion, inactiveDep, UnmetReason.Inactive);
+            else
+                yield return new RequirementStatus(id, minVersion, null, UnmetReason.NotInstalled);
+        }
+    }
+
+    private static Dictionary<string, ModInfo> IndexById(IEnumerable<ModInfo> mods)
+    {
+        // Indexer instead of ToDictionary: ids can be duplicated or empty.
+        var byId = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in mods)
+            if (!string.IsNullOrEmpty(m.Id) && !m.IsPlaceholder)
+                byId[m.Id] = m;
+        return byId;
     }
 }

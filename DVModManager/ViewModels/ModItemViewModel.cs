@@ -6,10 +6,11 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DVModManager.ViewModels;
 
-public record DependencyDisplayItem(string Requirement, bool IsMissing);
-
 /// <summary>A mod that requires the selected one. <paramref name="Label"/> already marks inactive mods.</summary>
 public record RequiredByDisplayItem(string Label, bool IsActive);
+
+/// <summary>A requirement of the selected mod. <paramref name="Label"/> already says what is wrong when it is not met.</summary>
+public record RequiresDisplayItem(string Label, bool IsMet);
 
 public partial class ModItemViewModel : ViewModelBase, IDisposable
 {
@@ -70,7 +71,6 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private ModState _state;
     [ObservableProperty] private bool _hasUpdate;
     [ObservableProperty] private string? _updateVersion;
-    [ObservableProperty] private bool _hasMissingDependency;
     /// <summary>True while a file drag hovers the group this mod is in.</summary>
     [ObservableProperty] private bool _isDropTarget;
     [ObservableProperty] private bool _hasMetadata;
@@ -88,16 +88,6 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     public bool ShowUmmDisabledBadge => IsActive && !UmmEnabled && !IsMissing;
 
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(ShowUmmDisabledBadge));
-
-    /// <summary>IDs of requirements that are actually missing (for display highlighting).</summary>
-    public HashSet<string> MissingDependencyIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Requirements paired with their missing status for display.</summary>
-    public List<DependencyDisplayItem> DisplayRequirements =>
-        Requirements.Select(r => new DependencyDisplayItem(r, MissingDependencyIds.Contains(r))).ToList();
-
-    /// <summary>Notifies the UI that DisplayRequirements has changed.</summary>
-    public void RefreshDisplayRequirements() => OnPropertyChanged(nameof(DisplayRequirements));
 
     /// <summary>Set by ApplyGroupedFilters to indicate which group this item belongs to.</summary>
     public string? GroupId { get; set; }

@@ -158,4 +158,37 @@ public class ModRequirementsTests
         var unmet = Assert.Single(ModRequirements.FindUnmet([user], [placeholder]));
         Assert.Equal(UnmetReason.NotInstalled, unmet.Reason);
     }
+
+    [Fact]
+    public void Check_ReportsEveryRequirementInOrderWithItsState()
+    {
+        var mod = Mod("Main", requirements: ["Met", "Old-2.0.0", "Off", "Gone-1.0.0", ""]);
+        var met = Mod("Met");
+        var old = Mod("Old", "1.5.0");
+        var off = Mod("Off");
+
+        var result = ModRequirements.Check(mod, [mod, met, old], [off]);
+
+        Assert.Equal(["Met", "Old", "Off", "Gone"], result.Select(r => r.RequiredId));
+        Assert.Null(result[0].Reason);
+        Assert.Same(met, result[0].Installed);
+        Assert.Equal(UnmetReason.VersionTooOld, result[1].Reason);
+        Assert.Equal("2.0.0", result[1].MinVersion);
+        Assert.Same(old, result[1].Installed);
+        Assert.Equal(UnmetReason.Inactive, result[2].Reason);
+        Assert.Same(off, result[2].Installed);
+        Assert.Equal(UnmetReason.NotInstalled, result[3].Reason);
+        Assert.Null(result[3].Installed);
+    }
+
+    [Fact]
+    public void Check_WorksForAnInactiveModAndIgnoresPlaceholders()
+    {
+        var mod = Mod("Main", requirements: ["Dep"]);
+        var placeholder = new ModInfo { Id = "Dep", IsPlaceholder = true };
+
+        var result = ModRequirements.Check(mod, [placeholder], [mod]);
+
+        Assert.Equal(UnmetReason.NotInstalled, Assert.Single(result).Reason);
+    }
 }

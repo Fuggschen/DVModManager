@@ -14,6 +14,13 @@
     </UserControl.Resources>
 
     <UserControl.Styles>
+        <Style Selector="TextBlock.requires">
+            <Setter Property="Foreground" Value="#a6adc8" />
+        </Style>
+        <!-- Orange the old missing dependencies list used for a requirement that is not met -->
+        <Style Selector="TextBlock.requires.unmet">
+            <Setter Property="Foreground" Value="#fab387" />
+        </Style>
         <Style Selector="TextBlock.requiredBy">
             <Setter Property="Foreground" Value="#a6adc8" />
         </Style>
@@ -128,21 +135,22 @@
                     </StackPanel>
                 </Border>
 
-                <!-- ── Requirements ───────────────────────────────── -->
+                <!-- ── Requires ───────────────────────────────────── -->
                 <Border Padding="16,8"
                         BorderBrush="#313244"
                         BorderThickness="0,0,0,1"
-                        IsVisible="{Binding SelectedMod.HasMissingDependency}">
+                        IsVisible="{Binding HasSelectedModRequires}">
                     <StackPanel Spacing="4">
-                        <TextBlock Text="{conv:Localize mod.missing_dependencies}"
-                                   Foreground="#f38ba8"
+                        <TextBlock Text="{conv:Localize mod.requires}"
+                                   Foreground="#cdd6f4"
                                    FontSize="12"
                                    FontWeight="SemiBold" />
-                        <ItemsControl ItemsSource="{Binding SelectedMod.DisplayRequirements}">
+                        <ItemsControl ItemsSource="{Binding SelectedModRequires}">
                             <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:DependencyDisplayItem">
-                                    <TextBlock Text="{Binding Requirement}"
-                                               Foreground="{Binding IsMissing, Converter={x:Static conv:DependencyColorConverter.Instance}}"
+                                <DataTemplate x:DataType="vm:RequiresDisplayItem">
+                                    <TextBlock Text="{Binding Label}"
+                                               Classes="requires"
+                                               Classes.unmet="{Binding !IsMet}"
                                                FontSize="11"
                                                Margin="8,1,0,0" />
                                 </DataTemplate>
