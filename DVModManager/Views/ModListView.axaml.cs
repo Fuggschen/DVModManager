@@ -62,6 +62,20 @@ public partial class ModListView : UserControl
         set => SetValue(PanelProperty, value);
     }
 
+    /// <summary>
+    /// Shows the file drop hint: the whole-panel overlay, or, with <paramref name="groupHint"/>,
+    /// a banner that leaves the highlighted group visible.
+    /// </summary>
+    public void ShowDropHint(bool visible, string? groupHint)
+    {
+        var overlay = this.FindControl<Panel>("DropHintOverlay");
+        var banner  = this.FindControl<Border>("GroupDropBanner");
+        var text    = this.FindControl<TextBlock>("GroupDropBannerText");
+        if (overlay != null) overlay.IsVisible = visible && groupHint == null;
+        if (banner != null)  banner.IsVisible  = visible && groupHint != null;
+        if (text != null && groupHint != null) text.Text = groupHint;
+    }
+
     public bool ShowCompanionButton
     {
         get => GetValue(ShowCompanionButtonProperty);

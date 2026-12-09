@@ -961,20 +961,65 @@ public partial class MainWindowViewModel : ViewModelBase
     /// is missing, the mod is installed but not activated (stays in Available).
     /// Modpacks from the profile ZIP export are imported as profiles instead.
     /// </summary>
-    public async Task InstallDroppedArchivesAsync(IReadOnlyList<string> archivePaths, bool activate)
+    /// <summary>
+    /// The saved group a file drop on a list item installs into: the group of a header, or of
+    /// a mod inside a group. Null for ungrouped mods, empty space and the updates section.
+    /// </summary>
+    public static string? DropGroupIdFor(object? item)
+    {
+        var groupId = item switch
+        {
+            ModGroupHeaderViewModel header => header.GroupId,
+            ModItemViewModel mod           => mod.GroupId,
+            _                              => null
+        };
+        return groupId == ModGroupHeaderViewModel.UpdatesSectionId ? null : groupId;
+    }
+
+    /// <summary>The banner text for a file drop into <paramref name="groupId"/>, or null if the group is gone.</summary>
+    public string? DropGroupHint(string groupId)
+    {
+        var group = _settings.Settings.ModGroups.FirstOrDefault(g => g.Id == groupId);
+        return group == null ? null : _localization.GetString("drop.hint.install_group", group.Name);
+    }
+
+    /// <summary>Highlights the header and mods of <paramref name="groupId"/> in <paramref name="panel"/>; null clears it.</summary>
+    public void HighlightDropGroup(string? groupId, string? panel)
+    {
+        foreach (var (items, itemsPanel) in new[] { (FilteredAvailableMods, "available"), (FilteredActiveMods, "active") })
+        {
+            var inPanel = groupId != null && itemsPanel == panel;
+            foreach (var item in items)
+            {
+                switch (item)
+                {
+                    case ModGroupHeaderViewModel header:
+                        header.IsDropTarget = inPanel && header.GroupId == groupId;
+                        break;
+                    case ModItemViewModel mod:
+                        mod.IsDropTarget = inPanel && mod.GroupId == groupId;
+                        break;
+                }
+            }
+        }
+    }
+
+    /// <param name="groupId">Saved group that newly installed mods join, or null to leave them ungrouped.</param>
+    public async Task InstallDroppedArchivesAsync(IReadOnlyList<string> archivePaths, bool activate, string? groupId = null)
     {
         if (_settings.Settings.GamePath == null) return;
         // File drops come from outside the app and bypass the commands' CanModify check.
         if (!CanModifyFromDrop()) return;
-        _logger.LogInformation("Dropped on the {Panel} panel: {Files}", activate ? "active" : "available",
+        _logger.LogInformation("Dropped on the {Panel} panel{Group}: {Files}", activate ? "active" : "available",
+            groupId == null ? "" : $" into group {groupId}",
             string.Join(", ", archivePaths.Select(Path.GetFileName)));
 
         var (modArchives, profileToApply) = await ImportModpacksAsync(archivePaths);
-        if (modArchives.Count > 0) await InstallDroppedModArchivesAsync(modArchives, _settings.Settings.GamePath, activate);
+        if (modArchives.Count > 0) await InstallDroppedModArchivesAsync(modArchives, _settings.Settings.GamePath, activate, groupId);
         if (profileToApply != null) await ApplyProfileAsync(profileToApply);
     }
 
-    private async Task InstallDroppedModArchivesAsync(IReadOnlyList<string> archivePaths, string gamePath, bool activate)
+    private async Task InstallDroppedModArchivesAsync(IReadOnlyList<string> archivePaths, string gamePath, bool activate, string? groupId)
     {
         var installedNames = new List<string>();
         var activatedNames = new List<string>();
@@ -1020,6 +1065,14 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // Refresh so newly installed mods appear in the lists
         await RefreshModsAsync();
+
+        // Updated mods keep their group, the same way they keep their side
+        if (groupId != null && newIds.Count > 0
+            && _settings.Settings.ModGroups.FirstOrDefault(g => g.Id == groupId) is { } group)
+        {
+            _logger.LogInformation("Adding {ModIds} to group {Group}", string.Join(", ", newIds), group.Name);
+            await AssignModsToGroupAsync(newIds, groupId);
+        }
 
         // If dropping on the active panel, activate each new mod with dependency resolution
         if (activate && newIds.Count > 0)

@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.VisualTree;
@@ -37,62 +38,56 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private ModListView? FindTargetPanel(DragEventArgs e)
+    /// <summary>The panel under the cursor and the saved group a drop there installs into.</summary>
+    private (ModListView? Panel, string? GroupId) FindDropTarget(DragEventArgs e)
     {
-        var pos = e.GetPosition(this);
-        var hit = this.InputHitTest(pos);
-        if (hit is Avalonia.Visual v)
-            return v.FindAncestorOfType<ModListView>(includeSelf: true);
-        return null;
+        if (this.InputHitTest(e.GetPosition(this)) is not Visual hit) return (null, null);
+        var panel = hit.FindAncestorOfType<ModListView>(includeSelf: true);
+        if (panel == null) return (null, null);
+        var item = hit.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        return (panel, MainWindowViewModel.DropGroupIdFor(item?.DataContext));
+    }
+
+    private void ShowDropHint(DragEventArgs e)
+    {
+        var (target, groupId) = FindDropTarget(e);
+        var vm = DataContext as MainWindowViewModel;
+        var groupHint = groupId == null ? null : vm?.DropGroupHint(groupId);
+        if (groupHint == null) groupId = null;
+
+        foreach (var panel in this.GetVisualDescendants().OfType<ModListView>())
+            panel.ShowDropHint(panel == target, panel == target ? groupHint : null);
+        vm?.HighlightDropGroup(groupId, target?.Panel);
+    }
+
+    private void HideDropHint()
+    {
+        foreach (var panel in this.GetVisualDescendants().OfType<ModListView>())
+            panel.ShowDropHint(false, null);
+        (DataContext as MainWindowViewModel)?.HighlightDropGroup(null, null);
     }
 
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
         if (!IsExternalFileDrag(e)) return;
-
-        var panel = FindTargetPanel(e);
-        if (panel != null)
-        {
-            var hint = panel.FindControl<Panel>("DropHintOverlay");
-            if (hint != null) hint.IsVisible = true;
-        }
-
+        ShowDropHint(e);
         e.DragEffects = DragDropEffects.Copy;
         e.Handled = true;
     }
 
-    private void OnDragLeave(object? sender, DragEventArgs e)
-    {
-        foreach (var panel in this.GetVisualDescendants().OfType<ModListView>())
-        {
-            var hint = panel.FindControl<Panel>("DropHintOverlay");
-            if (hint != null) hint.IsVisible = false;
-        }
-    }
+    private void OnDragLeave(object? sender, DragEventArgs e) => HideDropHint();
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
         if (!IsExternalFileDrag(e)) return;
-
-        var activePanel = FindTargetPanel(e);
-        foreach (var panel in this.GetVisualDescendants().OfType<ModListView>())
-        {
-            var hint = panel.FindControl<Panel>("DropHintOverlay");
-            if (hint != null)
-                hint.IsVisible = panel == activePanel;
-        }
-
+        ShowDropHint(e);
         e.DragEffects = DragDropEffects.Copy;
         e.Handled = true;
     }
 
     private async void OnDrop(object? sender, DragEventArgs e)
     {
-        foreach (var panel in this.GetVisualDescendants().OfType<ModListView>())
-        {
-            var hint = panel.FindControl<Panel>("DropHintOverlay");
-            if (hint != null) hint.IsVisible = false;
-        }
+        HideDropHint();
 
         var files = e.DataTransfer.TryGetFiles();
         if (files == null) return;
@@ -107,12 +102,12 @@ public partial class MainWindow : Window
 
         if (archivePaths.Count == 0) return;
 
-        var targetPanel = FindTargetPanel(e);
+        var (targetPanel, groupId) = FindDropTarget(e);
         bool activate = targetPanel != null &&
             string.Equals(targetPanel.Panel, "active", StringComparison.OrdinalIgnoreCase);
 
         if (DataContext is MainWindowViewModel vm)
-            await vm.InstallDroppedArchivesAsync(archivePaths, activate);
+            await vm.InstallDroppedArchivesAsync(archivePaths, activate, groupId);
 
         e.Handled = true;
     }

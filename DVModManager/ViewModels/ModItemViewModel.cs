@@ -71,6 +71,8 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _hasUpdate;
     [ObservableProperty] private string? _updateVersion;
     [ObservableProperty] private bool _hasMissingDependency;
+    /// <summary>True while a file drag hovers the group this mod is in.</summary>
+    [ObservableProperty] private bool _isDropTarget;
     [ObservableProperty] private bool _hasMetadata;
     [ObservableProperty] private string? _homePage;
     [ObservableProperty] private string? _repository;

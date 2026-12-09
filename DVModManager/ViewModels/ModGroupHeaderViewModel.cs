@@ -23,6 +23,8 @@ public partial class ModGroupHeaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isCollapsed;
     [ObservableProperty] private bool _isRenaming;
     [ObservableProperty] private string _editName = "";
+    /// <summary>True while a file drag hovers this group.</summary>
+    [ObservableProperty] private bool _isDropTarget;
 
     /// <summary>
     /// Group id of the section at the top of each panel that holds the mods with a pending

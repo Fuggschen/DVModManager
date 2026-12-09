@@ -1,3 +1,4 @@
+using DVModManager.Models;
 using DVModManager.ViewModels;
 using Xunit;
 
@@ -31,5 +32,34 @@ public class MainWindowViewModelTests
     public void SelectedAfterRefresh_LeavesTheSelectionBlankWithoutActiveProfile()
     {
         Assert.Equal("", MainWindowViewModel.SelectedAfterRefresh(Listed, "", ""));
+    }
+
+    private static ModGroupHeaderViewModel Header(string groupId) =>
+        new(groupId, "Group", 0, false, "available",
+            onRename: (_, _) => Task.CompletedTask,
+            onDelete: _ => Task.CompletedTask,
+            onToggle: (_, _, _) => Task.CompletedTask);
+
+    [Fact]
+    public void DropGroupIdFor_UsesTheGroupOfAHeaderOrAGroupedMod()
+    {
+        using var header = Header("g1");
+        using var mod = new ModItemViewModel(new ModInfo { Id = "a" }) { GroupId = "g1" };
+
+        Assert.Equal("g1", MainWindowViewModel.DropGroupIdFor(header));
+        Assert.Equal("g1", MainWindowViewModel.DropGroupIdFor(mod));
+    }
+
+    [Fact]
+    public void DropGroupIdFor_IsNullForUngroupedModsEmptySpaceAndTheUpdatesSection()
+    {
+        using var ungrouped = new ModItemViewModel(new ModInfo { Id = "a" });
+        using var updatesHeader = Header(ModGroupHeaderViewModel.UpdatesSectionId);
+        using var updatesMod = new ModItemViewModel(new ModInfo { Id = "b" }) { GroupId = ModGroupHeaderViewModel.UpdatesSectionId };
+
+        Assert.Null(MainWindowViewModel.DropGroupIdFor(ungrouped));
+        Assert.Null(MainWindowViewModel.DropGroupIdFor(null));
+        Assert.Null(MainWindowViewModel.DropGroupIdFor(updatesHeader));
+        Assert.Null(MainWindowViewModel.DropGroupIdFor(updatesMod));
     }
 }
