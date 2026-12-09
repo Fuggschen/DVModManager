@@ -101,6 +101,30 @@ public static class ModRequirements
     }
 
     /// <summary>
+    /// The <paramref name="active"/> mods that <paramref name="mod"/> needs: those it requires,
+    /// then those they require, and so on. <paramref name="mod"/> is never part of the result.
+    /// </summary>
+    public static List<ModInfo> FindRequirementsRecursive(ModInfo mod, IReadOnlyCollection<ModInfo> active)
+    {
+        var activeById = IndexById(active);
+        var seen = new HashSet<ModInfo> { mod };
+        var result = new List<ModInfo>();
+        var queue = new Queue<ModInfo>([mod]);
+        while (queue.Count > 0)
+        {
+            foreach (var req in queue.Dequeue().Requirements)
+            {
+                if (string.IsNullOrEmpty(req)) continue;
+                ParseRequirement(req, out var id, out _);
+                if (!activeById.TryGetValue(id, out var dep) || !seen.Add(dep)) continue;
+                result.Add(dep);
+                queue.Enqueue(dep);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
     /// Requirements of the <paramref name="active"/> mods that are not met. Requirements of
     /// <paramref name="inactive"/> mods are not checked. When an id is installed both active
     /// and inactive, the active copy decides. An installed but inactive mod is reported as

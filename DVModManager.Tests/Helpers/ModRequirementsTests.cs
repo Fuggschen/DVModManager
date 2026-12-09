@@ -91,6 +91,28 @@ public class ModRequirementsTests
     }
 
     [Fact]
+    public void FindRequirementsRecursive_FollowsRequirementsOfRequirements()
+    {
+        var lib = Mod("CoreLib");
+        var framework = Mod("Framework", requirements: ["corelib-1.0.0"]);
+        var addon = Mod("Addon", requirements: ["Framework", "NotInstalled"]);
+        var other = Mod("Other");
+
+        var required = ModRequirements.FindRequirementsRecursive(addon, [lib, framework, addon, other]);
+
+        Assert.Equal([framework, lib], required);
+    }
+
+    [Fact]
+    public void FindRequirementsRecursive_StopsOnACycleAndLeavesOutTheModItself()
+    {
+        var a = Mod("A", requirements: ["B"]);
+        var b = Mod("B", requirements: ["A"]);
+
+        Assert.Equal([b], ModRequirements.FindRequirementsRecursive(a, [a, b]));
+    }
+
+    [Fact]
     public void FindUnmet_ReportsEachReason()
     {
         var oldLib = Mod("OldLib", "1.0.0");

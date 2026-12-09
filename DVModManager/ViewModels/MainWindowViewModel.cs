@@ -730,7 +730,13 @@ public partial class MainWindowViewModel : ViewModelBase
                     continue;
                 }
                 var success = await _modInstall.ActivateModAsync(target.ModInfo, _settings.Settings.GamePath);
-                if (success) { target.SyncFromModel(); MoveToActive(target); activated++; }
+                if (success)
+                {
+                    target.SyncFromModel();
+                    MoveToActive(target);
+                    await EnableRequirementsInGameAsync(target);
+                    activated++;
+                }
             }
             ClearBusy();
             var activatedAnyway = await HandleMissingDependenciesAsync(blocked);
@@ -766,7 +772,13 @@ public partial class MainWindowViewModel : ViewModelBase
                     continue;
                 }
                 var success = await _modInstall.ActivateModAsync(target.ModInfo, _settings.Settings.GamePath);
-                if (success) { target.SyncFromModel(); MoveToActive(target); activated++; }
+                if (success)
+                {
+                    target.SyncFromModel();
+                    MoveToActive(target);
+                    await EnableRequirementsInGameAsync(target);
+                    activated++;
+                }
             }
             ClearBusy();
             var activatedAnyway = await HandleMissingDependenciesAsync(blocked);
@@ -813,6 +825,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             mod.SyncFromModel();
             MoveToActive(mod);
+            await EnableRequirementsInGameAsync(mod);
             StatusMessage = _localization.GetString("status.activated", displayName);
         }
         else
@@ -1124,6 +1137,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 {
                     installed.SyncFromModel();
                     MoveToActive(installed);
+                    await EnableRequirementsInGameAsync(installed);
                     activatedNames.Add(installed.DisplayName);
                 }
             }
@@ -1228,7 +1242,13 @@ public partial class MainWindowViewModel : ViewModelBase
                 }
 
                 var success = await _modInstall.ActivateModAsync(target.ModInfo, _settings.Settings.GamePath);
-                if (success) { target.SyncFromModel(); MoveToActive(target); activated++; }
+                if (success)
+                {
+                    target.SyncFromModel();
+                    MoveToActive(target);
+                    await EnableRequirementsInGameAsync(target);
+                    activated++;
+                }
             }
 
             ClearBusy();
@@ -2958,7 +2978,15 @@ public partial class MainWindowViewModel : ViewModelBase
 
         var enable = !mod.UmmEnabled;
         List<ModItemViewModel> targets = [mod];
-        if (!enable)
+        if (enable)
+        {
+            var requiredVms = RequirementsDisabledInGame(mod);
+            if (requiredVms.Count > 0)
+                _logger.LogInformation("Enabling {ModId} in-game together with its requirements: {Required}",
+                    mod.Id, string.Join(", ", requiredVms.Select(r => r.Id)));
+            targets.AddRange(requiredVms);
+        }
+        else
         {
             var confirmed = await ConfirmDeactivationAsync(targets, inGame: true);
             if (confirmed == null) return;
@@ -2984,6 +3012,44 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             _logger.LogWarning(ex, "Failed to write UMM params for {ModId}", currentId);
             StatusMessage = _localization.GetString("status.umm_params_write_error", ex.Message);
+        }
+    }
+
+    /// <summary>The active mods that <paramref name="mod"/> needs, directly or not, and that are disabled in-game.</summary>
+    private List<ModItemViewModel> RequirementsDisabledInGame(ModItemViewModel mod)
+    {
+        var required = ModRequirements.FindRequirementsRecursive(mod.ModInfo, ActiveModInfos())
+            .Where(m => !m.UmmEnabled)
+            .ToHashSet();
+        return ActiveMods.Where(m => required.Contains(m.ModInfo)).ToList();
+    }
+
+    /// <summary>
+    /// Enables in-game the requirements of a mod that was just activated, when they are
+    /// disabled there. Does nothing when the mod itself is disabled in-game.
+    /// </summary>
+    private async Task EnableRequirementsInGameAsync(ModItemViewModel activated)
+    {
+        var gamePath = _settings.Settings.GamePath;
+        if (gamePath == null || !activated.UmmEnabled) return;
+
+        var required = RequirementsDisabledInGame(activated);
+        if (required.Count == 0) return;
+
+        _logger.LogInformation("Enabling in-game the requirements of activated {ModId}: {Required}",
+            activated.Id, string.Join(", ", required.Select(r => r.Id)));
+        foreach (var target in required)
+        {
+            try
+            {
+                await _ummParams.SetEnabledAsync(gamePath, target.Id, true);
+                target.ModInfo.UmmEnabled = true;
+                target.UmmEnabled = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to write UMM params for {ModId}", target.Id);
+            }
         }
     }
 
@@ -3093,6 +3159,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 mod.SyncFromModel();
                 MoveToActive(mod);
+                await EnableRequirementsInGameAsync(mod);
                 activated.Add(mod);
                 _logger.LogInformation("Activated {Mod} despite missing dependencies", displayName);
             }
