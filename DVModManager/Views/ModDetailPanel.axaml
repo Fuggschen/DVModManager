@@ -28,6 +28,11 @@
         <Style Selector="TextBlock.requiredBy.inactive">
             <Setter Property="Foreground" Value="{StaticResource ModInactiveBrush}" />
         </Style>
+        <!-- A mod without a homepage or repository keeps the button, dimmed, so the row does not shift -->
+        <Style Selector="Button.linkButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#313244" />
+            <Setter Property="Foreground" Value="#6c7086" />
+        </Style>
     </UserControl.Styles>
 
     <!-- No selection placeholder -->
@@ -110,28 +115,40 @@
                 <Border Padding="16,8"
                         BorderBrush="#313244"
                         BorderThickness="0,0,0,1">
-                    <StackPanel Spacing="4">
-                        <Button Content="{conv:Localize link.homepage}"
-                                Classes="link"
-                                HorizontalAlignment="Left"
-                                IsVisible="{Binding SelectedMod.HomePage, Converter={StaticResource NullToBool}}"
-                                Tag="{Binding SelectedMod.HomePage}"
-                                Click="OnLinkClick"
-                                Background="Transparent"
-                                Foreground="#89b4fa"
-                                Padding="0"
-                                BorderThickness="0" />
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="{conv:Localize button.open_folder}"
+                                    Command="{Binding OpenModFolderCommand}"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
 
-                        <Button Content="{conv:Localize link.repository}"
-                                Classes="link"
-                                HorizontalAlignment="Left"
-                                IsVisible="{Binding SelectedMod.Repository, Converter={StaticResource NullToBool}}"
-                                Tag="{Binding SelectedMod.Repository}"
-                                Click="OnLinkClick"
-                                Background="Transparent"
-                                Foreground="#89b4fa"
-                                Padding="0"
-                                BorderThickness="0" />
+                            <Button Content="{conv:Localize button.uninstall}"
+                                    Command="{Binding UninstallSelectedModCommand}"
+                                    Background="#f38ba8"
+                                    Foreground="#1e1e2e"
+                                    Padding="10,4" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="{conv:Localize link.homepage}"
+                                    Classes="linkButton"
+                                    IsEnabled="{Binding SelectedMod.HomePage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    Tag="{Binding SelectedMod.HomePage}"
+                                    Click="OnLinkClick"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
+
+                            <Button Content="{conv:Localize link.repository}"
+                                    Classes="linkButton"
+                                    IsEnabled="{Binding SelectedMod.Repository, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    Tag="{Binding SelectedMod.Repository}"
+                                    Click="OnLinkClick"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
@@ -186,24 +203,13 @@
                 <!-- ── Actions ────────────────────────────────────── -->
                 <Border Padding="16,10"
                         BorderBrush="#313244"
-                        BorderThickness="0,0,0,1">
+                        BorderThickness="0,0,0,1"
+                        IsVisible="{Binding SelectedMod.HasUpdate}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Content="{conv:Localize button.update}"
                                 Command="{Binding UpdateSelectedModCommand}"
                                 IsVisible="{Binding SelectedMod.HasUpdate}"
                                 Background="#f39c12"
-                                Foreground="#1e1e2e"
-                                Padding="10,4" />
-
-                        <Button Content="{conv:Localize button.open_folder}"
-                                Command="{Binding OpenModFolderCommand}"
-                                Background="#45475a"
-                                Foreground="#cdd6f4"
-                                Padding="10,4" />
-
-                        <Button Content="{conv:Localize button.uninstall}"
-                                Command="{Binding UninstallSelectedModCommand}"
-                                Background="#f38ba8"
                                 Foreground="#1e1e2e"
                                 Padding="10,4" />
                     </StackPanel>
