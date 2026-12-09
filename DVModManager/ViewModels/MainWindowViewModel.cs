@@ -262,15 +262,24 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void ApplyGroupedFilters()
     {
-        static bool Matches(ModItemViewModel vm, string filter) =>
-            string.IsNullOrEmpty(filter) ||
-            vm.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-            vm.Author.Contains(filter, StringComparison.OrdinalIgnoreCase);
+        var groups = _settings.Settings.ModGroups;
+        var availableQuery = ModSearchQuery.Parse(AvailableFilter);
+        var activeQuery    = ModSearchQuery.Parse(ActiveFilter);
+
+        // The search also matches the name of the group a mod is saved in
+        var groupNameByModId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+            foreach (var modId in group.ModIds)
+                groupNameByModId.TryAdd(modId, group.Name);
+
+        bool Matches(ModItemViewModel vm, ModSearchQuery query) =>
+            query.IsEmpty ||
+            query.Matches(vm.DisplayName, vm.Author, groupNameByModId.GetValueOrDefault(vm.Id));
 
         void AddUpdatesSection(ObservableCollection<object> target, IEnumerable<ModItemViewModel> mods,
-            string filter, HashSet<string> collapsed, string panel)
+            ModSearchQuery query, HashSet<string> collapsed, string panel)
         {
-            var items = mods.Where(m => m.HasUpdate && Matches(m, filter)).ToList();
+            var items = mods.Where(m => m.HasUpdate && Matches(m, query)).ToList();
             if (items.Count == 0) return;
             var id = ModGroupHeaderViewModel.UpdatesSectionId;
             var isCollapsed = collapsed.Contains(id);
@@ -286,7 +295,6 @@ public partial class MainWindowViewModel : ViewModelBase
             }
         }
 
-        var groups   = _settings.Settings.ModGroups;
         var collapsedAvailable = _settings.Settings.CollapsedGroupIdsAvailable;
         var collapsedActive    = _settings.Settings.CollapsedGroupIdsActive;
 
@@ -304,8 +312,8 @@ public partial class MainWindowViewModel : ViewModelBase
         var groupedActive    = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Mods with a pending update leave their group and sit in a section at the top.
-        AddUpdatesSection(newAvailable, AvailableMods, AvailableFilter, collapsedAvailable, "available");
-        AddUpdatesSection(newActive, ActiveMods, ActiveFilter, collapsedActive, "active");
+        AddUpdatesSection(newAvailable, AvailableMods, availableQuery, collapsedAvailable, "available");
+        AddUpdatesSection(newActive, ActiveMods, activeQuery, collapsedActive, "active");
 
         foreach (var group in groups)
         {
@@ -317,7 +325,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 if (availableById.TryGetValue(modId, out var vm))
                 {
-                    if (!vm.HasUpdate && Matches(vm, AvailableFilter))
+                    if (!vm.HasUpdate && Matches(vm, availableQuery))
                     {
                         vm.GroupId = group.Id;
                         availItems.Add(vm);
@@ -329,7 +337,7 @@ public partial class MainWindowViewModel : ViewModelBase
                     // On disk in neither panel — ghost it in Available
                     var ghost = ModItemViewModel.CreateMissing(modId);
                     ghost.GroupId = group.Id;
-                    if (Matches(ghost, AvailableFilter))
+                    if (Matches(ghost, availableQuery))
                     {
                         availItems.Add(ghost);
                         groupedAvailable.Add(modId);
@@ -353,7 +361,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 if (activeById.TryGetValue(modId, out var vm))
                 {
-                    if (!vm.HasUpdate && Matches(vm, ActiveFilter))
+                    if (!vm.HasUpdate && Matches(vm, activeQuery))
                     {
                         vm.GroupId = group.Id;
                         activeItems.Add(vm);
@@ -375,7 +383,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // Ungrouped mods at the bottom
         foreach (var vm in AvailableMods)
         {
-            if (!groupedAvailable.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, AvailableFilter))
+            if (!groupedAvailable.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, availableQuery))
             {
                 vm.GroupId = null;
                 newAvailable.Add(vm);
@@ -383,7 +391,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         foreach (var vm in ActiveMods)
         {
-            if (!groupedActive.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, ActiveFilter))
+            if (!groupedActive.Contains(vm.Id) && !vm.HasUpdate && Matches(vm, activeQuery))
             {
                 vm.GroupId = null;
                 newActive.Add(vm);

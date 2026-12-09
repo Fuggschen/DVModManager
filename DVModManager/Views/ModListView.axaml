@@ -69,7 +69,18 @@
                      BorderThickness="0,1,0,1"
                      Foreground="#cdd6f4"
                      Padding="10,6"
-                     Margin="0" />
+                     Margin="0">
+                <ToolTip.Tip>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{conv:Localize filter.help.fields}" FontWeight="SemiBold" />
+                        <TextBlock Text="{conv:Localize filter.help.and}" />
+                        <TextBlock Text="{conv:Localize filter.help.or}" />
+                        <TextBlock Text="{conv:Localize filter.help.exclude}" />
+                        <TextBlock Text="{conv:Localize filter.help.exact}" />
+                        <TextBlock Text="{conv:Localize filter.help.wildcard}" />
+                    </StackPanel>
+                </ToolTip.Tip>
+            </TextBox>
 
             <!-- Mod list — mixed ModGroupHeaderViewModel | ModItemViewModel -->
             <ListBox x:Name="ModListBox"
