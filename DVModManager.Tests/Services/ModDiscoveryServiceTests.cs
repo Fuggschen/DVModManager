@@ -57,6 +57,28 @@ public class ModDiscoveryServiceTests
     }
 
     [Fact]
+    public async Task ParseModInfoAsync_ReadsTheMultiplayerCompatibility()
+    {
+        var tempModDir = Path.Combine(Path.GetTempPath(), "MpMod_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempModDir);
+        File.WriteAllText(Path.Combine(tempModDir, "Info.json"),
+            """{"Id": "DVModProfiles", "Version": "1.2.0", "MultiplayerCompatibility": "Client"}""");
+
+        try
+        {
+            var modInfo = await _service.ParseModInfoAsync(tempModDir, isActive: true);
+
+            Assert.NotNull(modInfo);
+            Assert.Equal("Client", modInfo.MultiplayerCompatibility);
+            Assert.Equal(MultiplayerCompatibility.Client, MultiplayerCompatibilityRules.Classify(modInfo));
+        }
+        finally
+        {
+            if (Directory.Exists(tempModDir)) Directory.Delete(tempModDir, true);
+        }
+    }
+
+    [Fact]
     public async Task ParseModInfoAsync_WhenInfoJsonMissing_SetsNoMetadata()
     {
         var tempModDir = Path.Combine(Path.GetTempPath(), "OrphanMod_" + Guid.NewGuid());

@@ -110,6 +110,11 @@ public class App : Application
         {
             c.Timeout = TimeSpan.FromSeconds(60);
         });
+        services.AddHttpClient("lobby", c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(15);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("DVModManager/1.0");
+        });
 
         // Localization (must be registered early, before UI/ViewModels)
         services.AddSingleton<ILocalizationService, LocalizationService>();
@@ -126,6 +131,7 @@ public class App : Application
         services.AddSingleton<IModInstallService, ModInstallService>();
         services.AddSingleton<IProfileService, ProfileService>();
         services.AddSingleton<ISaveGameService, SaveGameService>();
+        services.AddSingleton<IMultiplayerServerService, MultiplayerServerService>();
 
         // Update services
         services.AddSingleton<IGitHubModsService, GitHubModsService>();
@@ -145,5 +151,6 @@ public class App : Application
         services.AddTransient<MainWindowViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<ProfileViewModel>();
+        services.AddTransient<ServerBrowserViewModel>();
     }
 }

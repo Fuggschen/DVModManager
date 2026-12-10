@@ -55,6 +55,15 @@ public interface IProfileService
     /// </summary>
     SaveGameProfile BuildProfileFromSave(string name, IReadOnlyList<ModInfo> installedMods,
         IReadOnlyList<SaveGameMod> savedMods);
+    /// <summary>
+    /// A profile named <paramref name="name"/> that lets the user join <paramref name="server"/>:
+    /// every required mod active at the server's version, the Multiplayer mod at the server's
+    /// version when the list leaves it out, and the user's active client-only and host-only mods.
+    /// Applying it turns every other mod off, as the Multiplayer mod requires. Download sources
+    /// come from the installed copy, a placeholder, <paramref name="savedProfiles"/>, then the server's link.
+    /// </summary>
+    ServerProfile BuildServerProfile(string name, MultiplayerServer server,
+        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles);
     ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
     /// <summary>Groups <paramref name="diff"/> into what the apply overview shows, plus profile mods that cannot be downloaded.</summary>
     ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods);

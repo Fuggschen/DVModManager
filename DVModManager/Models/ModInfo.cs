@@ -22,6 +22,8 @@ public class ModInfo
     public string? HomePage { get; set; }
     public string? Repository { get; set; }
     public string? Description { get; set; }
+    /// <summary>The Multiplayer mod's key; read it through <see cref="Helpers.MultiplayerCompatibilityRules"/>.</summary>
+    public string? MultiplayerCompatibility { get; set; }
 
     // --- Runtime-only (not persisted) ---
     [JsonIgnore] public string FolderPath { get; set; } = "";

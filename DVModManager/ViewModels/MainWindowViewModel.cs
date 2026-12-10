@@ -1534,6 +1534,91 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusMessage = _localization.GetString("status.game_starting");
     }
 
+    /// <summary>
+    /// Opens the multiplayer server browser on the lobby server the Multiplayer mod uses.
+    /// Save Modlist stores a server's mods as a profile while the browser stays open;
+    /// Save & Activate closes it and sets the mods up for that server.
+    /// </summary>
+    [RelayCommand]
+    private async Task OpenServerBrowserAsync()
+    {
+        var vm = App.Services.GetRequiredService<ServerBrowserViewModel>();
+        vm.GetInstalledMods = AllModInfos;
+        vm.SaveModlist = SaveServerModlistAsync;
+        var dialog = new DVModManager.Views.ServerBrowserDialog { DataContext = vm };
+        _ = vm.LoadAsync();
+        await dialog.ShowDialog(GetMainWindow());
+
+        if (vm.JoinServer != null) await PrepareServerJoinAsync(vm.JoinServer);
+    }
+
+    private List<ModInfo> AllModInfos() => AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
+
+    /// <summary>Asks for a name and saves the server's profile without applying it. Returns the name, or null.</summary>
+    private async Task<string?> SaveServerModlistAsync(ServerProfile serverProfile)
+    {
+        if (IsNewProfileBlocked()) return null;
+
+        var name = await PromptProfileNameAsync(serverProfile.Profile.Name);
+        if (name == null)
+        {
+            _logger.LogInformation("Saving the mod list of a server cancelled");
+            return null;
+        }
+        // An apply or import may have started from the main window while the dialogs were open.
+        if (IsNewProfileBlocked()) return null;
+
+        serverProfile.Profile.Name = name;
+        await _profileService.SaveProfileAsync(serverProfile.Profile, _settings.Settings.ProfilesPath);
+        await RefreshProfileListAsync();
+        _logger.LogInformation("Saved the mod list of a server as profile {Name} ({Count} mods)",
+            name, serverProfile.Profile.Mods.Count);
+        StatusMessage = _localization.GetString("status.profile_saved", name);
+        return name;
+    }
+
+    /// <summary>
+    /// Saves the server's mods as the profile "MP: server", replacing an older one of
+    /// the same name, and applies it. The apply overview lists every change first, the
+    /// Multiplayer version switch included, and can still be cancelled.
+    /// </summary>
+    private async Task PrepareServerJoinAsync(MultiplayerServer server)
+    {
+        if (IsNewProfileBlocked()) return;
+
+        var profilesPath = _settings.Settings.ProfilesPath;
+        var savedProfiles = await _profileService.GetProfilesAsync(profilesPath);
+        var name = _localization.GetString("server.profile_name", server.Name);
+        // Keep the stored spelling, or on Linux a second file could appear next to the old one.
+        name = ProfileService.FindByFileName(savedProfiles, name)?.Name ?? name;
+
+        var serverProfile = _profileService.BuildServerProfile(name, server, AllModInfos(), savedProfiles);
+        await _profileService.SaveProfileAsync(serverProfile.Profile, profilesPath);
+        await RefreshProfileListAsync();
+        _logger.LogInformation("Preparing to join {Server}: saved profile {Name}, applying it", server.Name, name);
+
+        await ApplyProfileAsync(name);
+        // The active profile name alone can't tell: it is already this one when the server
+        // was prepared before and the overview is cancelled now. What is left to do can.
+        var installed = AllModInfos();
+        var left = _profileService.BuildApplyOverview(serverProfile.Profile,
+            _profileService.ComputeDiff(serverProfile.Profile, installed), installed);
+        if (_settings.Settings.ActiveProfileName != name || left.HasWork)
+        {
+            _logger.LogInformation("Joining {Server} not fully prepared, the profile was not applied completely",
+                server.Name);
+            return;
+        }
+
+        StatusMessage = _localization.GetString("status.server_prepared", server.Name);
+        var start = await _dialogService.ConfirmAsync(
+            _localization.GetString("dialog.server_ready_title"),
+            _localization.GetString("dialog.server_ready_message", server.Name),
+            _localization.GetString("toolbar.start_game"),
+            _localization.GetString("dialog.button.later"));
+        if (start) await StartGameAsync();
+    }
+
     private string DescribeUnmet(UnmetRequirement u) =>
         DescribeRequirement(new RequirementStatus(u.RequiredId, u.MinVersion, u.Installed, u.Reason));
 
@@ -1789,35 +1874,13 @@ public partial class MainWindowViewModel : ViewModelBase
         var name = "";
         try
         {
-            var profilesPath = _settings.Settings.ProfilesPath;
-            while (true)
+            var input = await PromptProfileNameAsync(name);
+            if (input == null)
             {
-                var input = await _dialogService.ShowNewProfileNameAsync(name);
-                if (input == null)
-                {
-                    _logger.LogInformation("New profile cancelled");
-                    return;
-                }
-                name = input;
-
-                // The list skips unreadable files, which the file check still catches.
-                var existing = ProfileService.FindByFileName(
-                    await _profileService.GetProfilesAsync(profilesPath), name);
-                if (existing == null && !await _profileService.ProfileExistsAsync(name, profilesPath)) break;
-                // Keep the stored spelling, or on Linux "default" would sit next to "Default.json".
-                var takenName = existing?.Name ?? name;
-
-                if (await _dialogService.ConfirmAsync(
-                        _localization.GetString("dialog.profile_exists_title"),
-                        _localization.GetString("dialog.profile_exists_message", takenName),
-                        _localization.GetString("dialog.button.overwrite"),
-                        _localization.GetString("settings.button.cancel")))
-                {
-                    name = takenName;
-                    break;
-                }
-                _logger.LogInformation("Overwriting profile {Name} declined", takenName);
+                _logger.LogInformation("New profile cancelled");
+                return;
             }
+            name = input;
 
             // An apply or import may have started from the main window while the dialogs were open.
             if (IsNewProfileBlocked()) return;
@@ -1830,6 +1893,38 @@ public partial class MainWindowViewModel : ViewModelBase
             // Started fire-and-forget from the dropdown, so nothing above would see this.
             _logger.LogError(ex, "Creating profile {Name} failed", name);
             StatusMessage = _localization.GetString("status.profile_save_error", name);
+        }
+    }
+
+    /// <summary>
+    /// Asks for a profile name, starting from <paramref name="initial"/>. A taken name is only
+    /// returned after the user agrees to overwrite that profile, spelled as it is stored.
+    /// Returns null when the user cancels.
+    /// </summary>
+    private async Task<string?> PromptProfileNameAsync(string initial)
+    {
+        var name = initial;
+        var profilesPath = _settings.Settings.ProfilesPath;
+        while (true)
+        {
+            var input = await _dialogService.ShowNewProfileNameAsync(name);
+            if (input == null) return null;
+            name = input;
+
+            // The list skips unreadable files, which the file check still catches.
+            var existing = ProfileService.FindByFileName(
+                await _profileService.GetProfilesAsync(profilesPath), name);
+            if (existing == null && !await _profileService.ProfileExistsAsync(name, profilesPath)) return name;
+            // Keep the stored spelling, or on Linux "default" would sit next to "Default.json".
+            var takenName = existing?.Name ?? name;
+
+            if (await _dialogService.ConfirmAsync(
+                    _localization.GetString("dialog.profile_exists_title"),
+                    _localization.GetString("dialog.profile_exists_message", takenName),
+                    _localization.GetString("dialog.button.overwrite"),
+                    _localization.GetString("settings.button.cancel")))
+                return takenName;
+            _logger.LogInformation("Overwriting profile {Name} declined", takenName);
         }
     }
 

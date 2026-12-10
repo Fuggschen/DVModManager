@@ -513,6 +513,108 @@ public class ProfileService : IProfileService
         return new SaveGameProfile(profile, notInstalled);
     }
 
+    /// <summary>
+    /// Where the Multiplayer mod's own Info.json points. It lists only the newest release,
+    /// so an older server version still fails to download and ends up as a placeholder.
+    /// </summary>
+    public const string MultiplayerReleasesUrl =
+        "https://raw.githubusercontent.com/AMacro/dv-multiplayer/refs/heads/beta/releases.json";
+
+    public const string MultiplayerModId = "Multiplayer";
+
+    public ServerProfile BuildServerProfile(string name, MultiplayerServer server,
+        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles)
+    {
+        // The first scan hit wins, as in BuildProfileFromSave: the active copy when a mod is in both folders.
+        var installed = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        var placeholders = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in installedMods)
+        {
+            if (string.IsNullOrEmpty(mod.Id)) continue;
+            if (mod.IsPlaceholder) placeholders.TryAdd(mod.Id, mod);
+            else if (mod.HasMetadata) installed.TryAdd(mod.Id, mod);
+        }
+
+        var required = server.RequiredMods
+            .DistinctBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        // Hosts on older Multiplayer versions leave the mod itself out of the list.
+        if (!string.IsNullOrWhiteSpace(server.MultiplayerVersion)
+            && !required.Any(m => m.Id.Equals(MultiplayerModId, StringComparison.OrdinalIgnoreCase)))
+            required.Insert(0, new ServerMod(MultiplayerModId, server.MultiplayerVersion, null));
+
+        var profile = new ModProfile { Name = name };
+        var statuses = new List<ServerModStatus>();
+        foreach (var mod in required)
+        {
+            installed.TryGetValue(mod.Id, out var copy);
+            var entry = ServerModEntry(mod, copy, placeholders.GetValueOrDefault(mod.Id), savedProfiles);
+            profile.Mods.Add(entry);
+
+            var state = copy != null
+                ? mod.Version == null || VersionMatcher.Matches(mod.Version, copy.Version)
+                    ? ServerModState.Ready : ServerModState.OtherVersion
+                : entry.RepositoryUrl != null ? ServerModState.Download
+                : ServerModState.NoAutoDownload;
+            statuses.Add(new ServerModStatus(mod.Id, copy?.EffectiveDisplayName ?? entry.DisplayName ?? mod.Id,
+                mod.Version, copy?.Version, state));
+        }
+
+        // The Multiplayer mod never compares these with the host, so they keep running.
+        // Unpinned, so applying the profile leaves their version alone.
+        var requiredIds = required.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in installed.Values.Where(m =>
+                     m.IsActive && !requiredIds.Contains(m.Id) && MultiplayerCompatibilityRules.IsClientSafe(m)))
+        {
+            var entry = EntryFromInstalledMod(mod, isActive: true);
+            entry.Version = "";
+            profile.Mods.Add(entry);
+        }
+
+        return new ServerProfile(profile, statuses);
+    }
+
+    /// <summary>
+    /// A required mod's profile entry, pinned to the server's version. Each link is taken
+    /// from the first source that has one: the installed copy, its placeholder, a saved
+    /// profile, then the server's link (GitHub as repository, anything else as a web page).
+    /// </summary>
+    private static ProfileModEntry ServerModEntry(ServerMod mod, ModInfo? installed, ModInfo? placeholder,
+        IReadOnlyList<ModProfile> savedProfiles)
+    {
+        var sources = new List<ProfileModEntry>();
+        if (installed != null) sources.Add(EntryFromInstalledMod(installed, isActive: true));
+        if (placeholder != null) sources.Add(EntryFromInstalledMod(placeholder, isActive: true));
+        sources.AddRange(savedProfiles.SelectMany(p => p.Mods)
+            .Where(e => e.ModId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase)));
+        if (Uri.TryCreate(mod.Url, UriKind.Absolute, out var url)
+            && (url.Scheme == Uri.UriSchemeHttps || url.Scheme == Uri.UriSchemeHttp))
+        {
+            var isGitHub = url.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                           || url.Host.Equals("www.github.com", StringComparison.OrdinalIgnoreCase);
+            sources.Add(new ProfileModEntry
+            {
+                ModId = mod.Id,
+                RepositoryUrl = isGitHub ? mod.Url : null,
+                HomePageUrl = isGitHub ? null : mod.Url,
+                NexusModId = NexusLinks.TryParseModId(mod.Url)
+            });
+        }
+        if (mod.Id.Equals(MultiplayerModId, StringComparison.OrdinalIgnoreCase))
+            sources.Add(new ProfileModEntry { ModId = mod.Id, RepositoryUrl = MultiplayerReleasesUrl });
+
+        return new ProfileModEntry
+        {
+            ModId = mod.Id,
+            DisplayName = sources.Select(e => NullIfBlank(e.DisplayName)).FirstOrDefault(v => v != null),
+            Version = mod.Version ?? "",
+            IsActive = true,
+            RepositoryUrl = sources.Select(e => NullIfBlank(e.RepositoryUrl)).FirstOrDefault(v => v != null),
+            HomePageUrl = sources.Select(e => NullIfBlank(e.HomePageUrl)).FirstOrDefault(v => v != null),
+            NexusModId = sources.Select(e => e.NexusModId).FirstOrDefault(v => v != null)
+        };
+    }
+
     public ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods)
     {
         // Use last-write-wins to tolerate duplicate mod IDs (e.g. same mod in both

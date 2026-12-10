@@ -24,12 +24,14 @@
     </Window.Resources>
 
     <Window.Styles>
-        <Style Selector="Button.startGame">
+        <!-- Fluent gives split buttons a 32 px minimum; the toolbar buttons are shorter -->
+        <Style Selector="SplitButton.startGame">
+            <Setter Property="MinHeight" Value="0" />
             <Setter Property="Background" Value="#a6e3a1" />
             <Setter Property="Foreground" Value="#1e1e2e" />
         </Style>
         <!-- Some active mod has a requirement that is not installed, inactive or too old -->
-        <Style Selector="Button.startGame.unmet">
+        <Style Selector="SplitButton.startGame.unmet">
             <Setter Property="Background" Value="#f38ba8" />
         </Style>
     </Window.Styles>
@@ -81,12 +83,19 @@
                             Padding="10,4" />
 
                     <!-- Colors come from the startGame styles: a local Background would hide the red -->
-                    <Button Content="{conv:Localize toolbar.start_game}"
-                            Command="{Binding StartGameCommand}"
-                            ToolTip.Tip="{Binding StartGameTooltip}"
-                            Classes="startGame"
-                            Classes.unmet="{Binding HasUnmetRequirements}"
-                            Padding="10,4" />
+                    <SplitButton Content="{conv:Localize toolbar.start_game}"
+                                 Command="{Binding StartGameCommand}"
+                                 ToolTip.Tip="{Binding StartGameTooltip}"
+                                 Classes="startGame"
+                                 Classes.unmet="{Binding HasUnmetRequirements}"
+                                 Padding="10,4">
+                        <SplitButton.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <MenuItem Header="{conv:Localize toolbar.join_game}"
+                                          Command="{Binding OpenServerBrowserCommand}" />
+                            </MenuFlyout>
+                        </SplitButton.Flyout>
+                    </SplitButton>
                 </StackPanel>
 
                 <!-- Center: spacer -->
