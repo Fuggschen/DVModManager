@@ -102,7 +102,7 @@ internal static class HostProfileClient
         }
 
         Main.Logger.Warning("The host is sharing its mod settings from a different version of DV Mod Profiles " +
-                            "that this one can't read; playing with your own");
+                            "that this one can't read.");
         Settle();
     }
 
@@ -182,14 +182,14 @@ internal static class HostProfileClient
             // The world started loading without them
             if (choice is HostProfileChoice.Always or HostProfileChoice.Once)
             {
-                Main.Logger.Log("The host's mod settings arrived after the world started loading; applying them " +
+                Main.Logger.Log("The host's mod settings arrived after the world started loading, applying them " +
                                 "to the running game");
                 Apply(choice, host, server);
             }
             else if (choice == HostProfileChoice.Ask)
             {
-                Main.Logger.Log("The host's mod settings arrived after the world started loading, too late to ask; " +
-                                "playing with your own");
+                Main.Logger.Log("The host's mod settings arrived after the world started loading, using " +
+                                "your own");
             }
 
             return;
@@ -211,7 +211,7 @@ internal static class HostProfileClient
         if (!Popups.TryGetThreeButton(SingletonBehaviour<CoroutineManager>.Instance, out PopupManager pm,
                                       out Popup prefab, takeOver: true))
         {
-            Main.Logger.Warning("The host is sharing its mod settings, but there's no popup to ask with; playing " +
+            Main.Logger.Warning("The host is sharing its mod settings, but we couldn't prompt to sync, playing " +
                                 "with your own this time");
             Settle();
             return;
@@ -219,8 +219,8 @@ internal static class HostProfileClient
 
         string who = label == "" ? "The host" : $"The host of '{label}'";
         string what = string.IsNullOrEmpty(profileName) ? "its mod settings" : $"its mod settings (profile '{profileName}')";
-        string text = $"{who} is sharing {what}. Play with them here?\n\n{HostProfilePrompt.CHOICES}\n\n" +
-                      "Your own settings come back when you leave." +
+        string text = $"{who} is sharing {what}. Sync them?\n\n{HostProfilePrompt.CHOICES}\n\n" +
+                      "Your own settings will be restored you leave." +
                       (server == "" ? " This server can't be told apart from others, so this won't be remembered." : "");
 
         int forConnection = connection;
@@ -347,7 +347,7 @@ internal static class HostProfileClient
             float waited = Time.realtimeSinceStartup - started;
             if (waited >= ARRIVING_SECONDS || (waited >= GRACE_SECONDS && pieces.Length == 0))
             {
-                Main.Logger.Log("The host isn't sharing its mod settings; playing with your own");
+                Main.Logger.Log("The host isn't sharing its mod settings.");
                 Settle();
                 yield break;
             }

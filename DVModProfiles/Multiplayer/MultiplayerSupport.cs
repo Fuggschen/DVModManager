@@ -24,12 +24,12 @@ internal static class MultiplayerSupport
             if (InitHooks())
             {
                 HostProfileClient.Init();
-                Main.Logger.Log("Multiplayer mod found; hosts share their mod settings with the players who join");
+                Main.Logger.Log("Multiplayer mod found, settings sync enabled.");
             }
         }
         catch (Exception ex)
         {
-            Main.Logger.LogException("Couldn't hook into the Multiplayer mod; host mod settings won't be shared",
+            Main.Logger.LogException("Couldn't hook into the Multiplayer mod, settings will not sync.",
                                      ex is TargetInvocationException { InnerException: { } inner } ? inner : ex);
         }
     }
@@ -39,15 +39,14 @@ internal static class MultiplayerSupport
         string path = Path.Combine(Main.ModEntry.Path, HOOKS_ASSEMBLY);
         if (!File.Exists(path))
         {
-            Main.Logger.Warning($"{HOOKS_ASSEMBLY} is missing; host mod settings won't be shared");
+            Main.Logger.Warning($"{HOOKS_ASSEMBLY} is missing, settings will not sync");
             return false;
         }
 
         MethodInfo? init = Assembly.LoadFrom(path).GetType(HOOKS_TYPE)?.GetMethod("Init", BindingFlags.Public | BindingFlags.Static);
         if (init == null)
         {
-            Main.Logger.Warning($"{HOOKS_ASSEMBLY} doesn't match this version of the mod; host mod settings won't be " +
-                                "shared");
+            Main.Logger.Warning($"{HOOKS_ASSEMBLY} doesn't match this version of the mod, settings will not sync");
             return false;
         }
 
@@ -65,7 +64,7 @@ internal static class MultiplayerSupport
 
         if (hooked is not true)
         {
-            Main.Logger.Log("The Multiplayer mod is installed but not loaded; host mod settings won't be shared");
+            Main.Logger.Log("The Multiplayer mod is installed but not loaded, settings will not sync");
             return false;
         }
 

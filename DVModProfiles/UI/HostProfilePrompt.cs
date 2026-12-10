@@ -7,9 +7,8 @@ internal static class HostProfilePrompt
 {
     public const string CHOICES =
         "Always: use the host's settings every time you join.\n" +
-        "Once: copy them this time and keep any of your changes in future sessions.\n" +
-        "Never: keep your own settings.\n\n" +
-        "In every case, settings will be always be restored to their original state when you leave the session.";
+        "Once: copy them into a local profile you manage.\n" +
+        "Never: keep your own settings locally.";
 
     public static Popup Show(PopupManager pm, Popup prefab, string text, Action<HostProfileChoice> answered)
     {
