@@ -46,6 +46,9 @@ public static class HostProfiles
     public static void Set(string server, string label, HostProfileChoice choice)
     {
         HostProfilePreference? preference = Find(server);
+
+        bool keepCopy = preference?.Choice == HostProfileChoice.Once && choice == HostProfileChoice.Once;
+
         if (preference == null)
         {
             preference = new HostProfilePreference { Server = server };
@@ -55,9 +58,7 @@ public static class HostProfiles
         preference.Label = label;
         preference.Choice = choice;
 
-        // A copy only means anything while the choice stays "once", so choosing "once" again later
-        // takes a fresh one.
-        if (choice != HostProfileChoice.Once)
+        if (!keepCopy)
         {
             DeleteCopy(server);
         }
