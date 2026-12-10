@@ -8,6 +8,20 @@ public interface IProfileService
     Task<ModProfile?> GetProfileAsync(string name, string profilesPath);
     Task SaveProfileAsync(ModProfile profile, string profilesPath);
     Task DeleteProfileAsync(string name, string profilesPath);
+    /// <summary>
+    /// Moves the profile <paramref name="oldName"/> to the file of <paramref name="newName"/> and
+    /// sets the name stored in it. Throws <see cref="IOException"/> when a profile file of that
+    /// name exists, ignoring case, so a change in letter case only is refused as well. Mods and
+    /// creation time stay as they were.
+    /// </summary>
+    Task RenameProfileAsync(string oldName, string newName, string profilesPath);
+    /// <summary>
+    /// Moves the mod settings DVModProfiles stored for <paramref name="oldName"/> in its local
+    /// storage to <paramref name="newName"/> and sets the name inside it. A snapshot in Steam Cloud
+    /// is out of reach and stays as it is. Returns false when there is no local snapshot to move
+    /// or one is already stored under <paramref name="newName"/>.
+    /// </summary>
+    bool RenameCompanionSnapshot(string gamePath, string oldName, string newName);
     Task<string> ExportProfileAsync(ModProfile profile, string destinationFilePath);
     Task<ModProfile> ImportProfileAsync(string sourceFilePath);
     /// <summary>

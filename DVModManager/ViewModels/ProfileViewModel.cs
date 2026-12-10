@@ -42,6 +42,12 @@ public partial class ProfileViewModel : ViewModelBase
     /// </summary>
     public Func<Task<string?>>? CreateProfileFromSave { get; set; }
 
+    /// <summary>
+    /// Asks for a new name for the named profile and renames it. Returns the new name, or null
+    /// when nothing was renamed. Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<string, Task<string?>>? RenameProfile { get; set; }
+
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
         ISettingsService settings, ILocalizationService loc, ILogger<ProfileViewModel> logger)
     {
@@ -89,6 +95,18 @@ public partial class ProfileViewModel : ViewModelBase
         await _profileService.DeleteProfileAsync(SelectedProfile.Name, _profilesPath);
         Profiles.Remove(SelectedProfile);
         SelectedProfile = null;
+    }
+
+    [RelayCommand]
+    private async Task RenameSelectedAsync()
+    {
+        if (SelectedProfile == null || RenameProfile == null) return;
+
+        var renamed = await RenameProfile(SelectedProfile.Name);
+        if (renamed == null) return;
+
+        await LoadProfilesAsync(_profilesPath);
+        SelectedProfile = Profiles.FirstOrDefault(p => p.Name == renamed);
     }
 
     [RelayCommand]

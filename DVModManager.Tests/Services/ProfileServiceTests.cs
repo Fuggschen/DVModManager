@@ -80,6 +80,134 @@ public class ProfileServiceTests
     }
 
     [Fact]
+    public async Task RenameProfileAsync_MovesTheFileAndKeepsTheMods()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var created = new DateTime(2024, 5, 1, 12, 0, 0, DateTimeKind.Utc);
+            await _service.SaveProfileAsync(new ModProfile
+            {
+                Name = "Old",
+                CreatedAt = created,
+                Mods = [new ProfileModEntry { ModId = "Mod1", IsActive = true, Version = "1.0.0" }]
+            }, tempDir);
+
+            await _service.RenameProfileAsync("Old", "New", tempDir);
+
+            Assert.Equal("New.json", Path.GetFileName(Directory.GetFiles(tempDir).Single()));
+            var renamed = await _service.GetProfileAsync("New", tempDir);
+            Assert.NotNull(renamed);
+            Assert.Equal("New", renamed.Name);
+            Assert.Equal(created, renamed.CreatedAt);
+            Assert.Equal("Mod1", Assert.Single(renamed.Mods).ModId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task RenameProfileAsync_ToANameThatOnlyDiffersInCase_Refuses()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            await _service.SaveProfileAsync(new ModProfile { Name = "Freight" }, tempDir);
+
+            await Assert.ThrowsAsync<IOException>(() => _service.RenameProfileAsync("Freight", "freight", tempDir));
+
+            // File.Exists ignores case on Windows, so the stored file name is compared directly.
+            var file = Directory.GetFiles(tempDir).Single();
+            Assert.Equal("Freight.json", Path.GetFileName(file));
+            Assert.Equal("Freight", (await _service.GetProfileAsync("Freight", tempDir))!.Name);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Target")]
+    [InlineData("target")]
+    public async Task RenameProfileAsync_ToATakenName_RefusesAndKeepsBothProfiles(string newName)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            await _service.SaveProfileAsync(new ModProfile
+            {
+                Name = "Source",
+                Mods = [new ProfileModEntry { ModId = "FromSource" }]
+            }, tempDir);
+            await _service.SaveProfileAsync(new ModProfile
+            {
+                Name = "Target",
+                Mods = [new ProfileModEntry { ModId = "FromTarget" }]
+            }, tempDir);
+
+            await Assert.ThrowsAsync<IOException>(() => _service.RenameProfileAsync("Source", newName, tempDir));
+
+            Assert.Equal(["Source.json", "Target.json"],
+                Directory.GetFiles(tempDir).Select(Path.GetFileName).Order());
+            var profiles = await _service.GetProfilesAsync(tempDir);
+            Assert.Equal("FromSource", Assert.Single(profiles.Single(p => p.Name == "Source").Mods).ModId);
+            Assert.Equal("FromTarget", Assert.Single(profiles.Single(p => p.Name == "Target").Mods).ModId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task RenameProfileAsync_WithAnEmptyName_LeavesTheProfileAlone(string newName)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            await _service.SaveProfileAsync(new ModProfile { Name = "Kept" }, tempDir);
+
+            await Assert.ThrowsAsync<ArgumentException>(() => _service.RenameProfileAsync("Kept", newName, tempDir));
+
+            Assert.Equal("Kept.json", Path.GetFileName(Directory.GetFiles(tempDir).Single()));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task RenameProfileAsync_OfAMissingProfile_Throws()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            await Assert.ThrowsAsync<FileNotFoundException>(() => _service.RenameProfileAsync("Gone", "New", tempDir));
+            Assert.Empty(Directory.GetFiles(tempDir));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
     public async Task ProfileExistsAsync_MatchesStoredProfileByName()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
@@ -716,6 +844,125 @@ public class ProfileServiceTests
             Assert.Empty(Directory.GetFiles(unticked, "Settings.xml.bak-*"));
             Assert.Equal("pack-fresh", File.ReadAllText(Path.Combine(fresh, "Settings.xml")));
             Assert.Empty(Directory.GetFiles(fresh, "Settings.xml.bak-*"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    /// <summary>A game folder with DVModProfiles installed; returns its snapshot folder.</summary>
+    private static string CreateSnapshotDir(string gamePath)
+    {
+        var modsDir = Path.Combine(gamePath, "Mods");
+        CreateMod(modsDir, "DVModProfiles");
+        var snapshotDir = Path.Combine(modsDir, "DVModProfiles", "profiles");
+        Directory.CreateDirectory(snapshotDir);
+        return snapshotDir;
+    }
+
+    private static System.Text.Json.Nodes.JsonNode ReadJson(string path) =>
+        System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+
+    [Fact]
+    public void RenameCompanionSnapshot_MovesTheFileAndSetsTheNameInside()
+    {
+        var tempDir = NewTempDir("SnapshotRename_");
+        try
+        {
+            var snapshotDir = CreateSnapshotDir(tempDir);
+            File.WriteAllText(Path.Combine(snapshotDir, "My_Profile.json"),
+                """{ "Name": "My:Profile", "Settings": { "Mod1": "<xml/>" } }""");
+
+            Assert.True(_service.RenameCompanionSnapshot(tempDir, "My:Profile", "Renamed"));
+
+            var file = Directory.GetFiles(snapshotDir).Single();
+            Assert.Equal("Renamed.json", Path.GetFileName(file));
+            var json = ReadJson(file);
+            Assert.Equal("Renamed", (string?)json["Name"]);
+            Assert.Equal("<xml/>", (string?)json["Settings"]!["Mod1"]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void RenameCompanionSnapshot_ToANameThatOnlyDiffersInCase_Refuses()
+    {
+        var tempDir = NewTempDir("SnapshotCase_");
+        try
+        {
+            var snapshotDir = CreateSnapshotDir(tempDir);
+            File.WriteAllText(Path.Combine(snapshotDir, "Freight.json"), """{ "Name": "Freight", "Settings": {} }""");
+
+            Assert.False(_service.RenameCompanionSnapshot(tempDir, "Freight", "freight"));
+
+            var file = Directory.GetFiles(snapshotDir).Single();
+            Assert.Equal("Freight.json", Path.GetFileName(file));
+            Assert.Equal("Freight", (string?)ReadJson(file)["Name"]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Target")]
+    [InlineData("target")]
+    public void RenameCompanionSnapshot_ToATakenName_RefusesAndKeepsBothSnapshots(string newName)
+    {
+        var tempDir = NewTempDir("SnapshotTaken_");
+        try
+        {
+            var snapshotDir = CreateSnapshotDir(tempDir);
+            File.WriteAllText(Path.Combine(snapshotDir, "Source.json"),
+                """{ "Name": "Source", "Settings": { "Mod1": "from source" } }""");
+            File.WriteAllText(Path.Combine(snapshotDir, "Target.json"),
+                """{ "Name": "Target", "Settings": { "Mod1": "from target" } }""");
+
+            Assert.False(_service.RenameCompanionSnapshot(tempDir, "Source", newName));
+
+            Assert.Equal(["Source.json", "Target.json"],
+                Directory.GetFiles(snapshotDir).Select(Path.GetFileName).Order());
+            Assert.Equal("from source", (string?)ReadJson(Path.Combine(snapshotDir, "Source.json"))["Settings"]!["Mod1"]);
+            Assert.Equal("from target", (string?)ReadJson(Path.Combine(snapshotDir, "Target.json"))["Settings"]!["Mod1"]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void RenameCompanionSnapshot_WithoutASnapshot_ChangesNothing()
+    {
+        var tempDir = NewTempDir("SnapshotMissing_");
+        try
+        {
+            var snapshotDir = CreateSnapshotDir(tempDir);
+            File.WriteAllText(Path.Combine(snapshotDir, "Target.json"), """{ "Name": "Target", "Settings": {} }""");
+
+            Assert.False(_service.RenameCompanionSnapshot(tempDir, "Source", "Target"));
+
+            Assert.Equal("Target.json", Path.GetFileName(Directory.GetFiles(snapshotDir).Single()));
+            Assert.Equal("Target", (string?)ReadJson(Path.Combine(snapshotDir, "Target.json"))["Name"]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void RenameCompanionSnapshot_WithoutDVModProfiles_ReturnsFalse()
+    {
+        var tempDir = NewTempDir("SnapshotNoMod_");
+        try
+        {
+            Assert.False(_service.RenameCompanionSnapshot(tempDir, "Source", "Target"));
         }
         finally
         {

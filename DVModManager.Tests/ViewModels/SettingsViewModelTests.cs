@@ -50,7 +50,7 @@ public class SettingsViewModelTests : IDisposable
         public Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods) => Task.FromResult<IReadOnlySet<string>?>(null);
         public Task<ImportConflictChoice> ShowImportConflictAsync(string profileName) => Task.FromResult(ImportConflictChoice.Cancel);
         public Task<RequiredByChoice> ShowRequiredByWarningAsync(string message, bool inGame = false) => Task.FromResult(RequiredByChoice.Cancel);
-        public Task<string?> ShowNewProfileNameAsync(string initialName) => Task.FromResult<string?>(null);
+        public Task<string?> ShowNewProfileNameAsync(string initialName, string? title = null, string? message = null) => Task.FromResult<string?>(null);
         public Task<(SaveSession Session, SaveGameInfo Save)?> ShowSaveGamePickerAsync(IReadOnlyList<SaveSession> sessions) => Task.FromResult<(SaveSession, SaveGameInfo)?>(null);
         public Task<IReadOnlySet<string>?> ShowProfileApplyOverviewAsync(string profileName, ProfileApplyOverview overview) => Task.FromResult<IReadOnlySet<string>?>(null);
         public Task<bool> ShowFailedDownloadsAsync(string title, IReadOnlyList<(string ModId, string? HomePageUrl)> failedMods) => Task.FromResult(false);

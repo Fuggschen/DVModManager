@@ -49,9 +49,10 @@ public interface IDialogService
     Task<RequiredByChoice> ShowRequiredByWarningAsync(string message, bool inGame = false);
     /// <summary>
     /// Asks for the name of a new profile, prefilled with <paramref name="initialName"/>.
+    /// <paramref name="title"/> and <paramref name="message"/> replace the new-profile texts.
     /// Returns the trimmed name, or null if the user cancelled.
     /// </summary>
-    Task<string?> ShowNewProfileNameAsync(string initialName);
+    Task<string?> ShowNewProfileNameAsync(string initialName, string? title = null, string? message = null);
     /// <summary>
     /// Lets the user pick one save: a session list (in the given order) and the session's saves.
     /// Returns null if the user cancelled.

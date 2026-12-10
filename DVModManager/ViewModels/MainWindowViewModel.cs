@@ -1929,17 +1929,25 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>
     /// Asks for a profile name, starting from <paramref name="initial"/>. A taken name is only
     /// returned after the user agrees to overwrite that profile, spelled as it is stored.
-    /// Returns null when the user cancels.
+    /// Returns null when the user cancels. With <paramref name="renaming"/> set, the prompt asks
+    /// for a new name for that profile and refuses any taken name, including one that only changes
+    /// the case of its own name. The unchanged name is returned as it is.
     /// </summary>
-    private async Task<string?> PromptProfileNameAsync(string initial)
+    private async Task<string?> PromptProfileNameAsync(string initial, string? renaming = null)
     {
         var name = initial;
         var profilesPath = _settings.Settings.ProfilesPath;
         while (true)
         {
-            var input = await _dialogService.ShowNewProfileNameAsync(name);
+            var input = renaming == null
+                ? await _dialogService.ShowNewProfileNameAsync(name)
+                : await _dialogService.ShowNewProfileNameAsync(name,
+                    _localization.GetString("dialog.rename_profile_title"),
+                    _localization.GetString("dialog.rename_profile_message", renaming));
             if (input == null) return null;
             name = input;
+            // The name left as it was: nothing to rename. A change in letter case only is refused below.
+            if (renaming != null && name == renaming) return name;
 
             // The list skips unreadable files, which the file check still catches.
             var existing = ProfileService.FindByFileName(
@@ -1947,6 +1955,16 @@ public partial class MainWindowViewModel : ViewModelBase
             if (existing == null && !await _profileService.ProfileExistsAsync(name, profilesPath)) return name;
             // Keep the stored spelling, or on Linux "default" would sit next to "Default.json".
             var takenName = existing?.Name ?? name;
+
+            if (renaming != null)
+            {
+                // A rename never replaces another profile; the prompt opens again for another name.
+                _logger.LogInformation("Renaming profile {OldName} to {Name} refused, that name is taken", renaming, takenName);
+                await _dialogService.ShowMessageAsync(
+                    _localization.GetString("dialog.profile_exists_title"),
+                    _localization.GetString("dialog.rename_profile_taken_message", takenName));
+                continue;
+            }
 
             if (await _dialogService.ConfirmAsync(
                     _localization.GetString("dialog.profile_exists_title"),
@@ -1958,15 +1976,87 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool IsNewProfileBlocked()
+    private bool IsNewProfileBlocked(bool renaming = false)
     {
         if (!IsBusy && !IsGameRunning && !_isApplyingProfile && !_isImportingModpack) return false;
 
-        _logger.LogInformation("New profile blocked, {Reason}",
+        _logger.LogInformation("{Action} blocked, {Reason}", renaming ? "Profile rename" : "New profile",
             IsGameRunning ? "the game is running" : "another operation is running");
         StatusMessage = _localization.GetString(
-            IsGameRunning ? "status.game_running_locked" : "status.profile_new_blocked");
+            IsGameRunning ? "status.game_running_locked"
+            : renaming ? "status.profile_rename_blocked" : "status.profile_new_blocked");
         return true;
+    }
+
+    /// <summary>
+    /// Takes DVModProfiles' saved mod settings along to the renamed profile. The profile itself is
+    /// already renamed, so a failure here is logged and the rename still counts.
+    /// </summary>
+    private void RenameCompanionSnapshot(string oldName, string newName)
+    {
+        var gamePath = _settings.Settings.GamePath;
+        if (string.IsNullOrEmpty(gamePath)) return;
+        try
+        {
+            _profileService.RenameCompanionSnapshot(gamePath, oldName, newName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
+        {
+            _logger.LogWarning(ex, "Moving the DVModProfiles settings snapshot of profile {OldName} to {NewName} failed",
+                oldName, newName);
+        }
+    }
+
+    /// <summary>
+    /// Asks for a new name for the profile <paramref name="oldName"/> and renames it. Returns the
+    /// new name, or null when nothing was renamed.
+    /// </summary>
+    private async Task<string?> RenameProfileAsync(string oldName)
+    {
+        if (IsNewProfileBlocked(renaming: true)) return null;
+
+        var newName = "";
+        try
+        {
+            var input = await PromptProfileNameAsync(oldName, renaming: oldName);
+            if (input == null || input == oldName)
+            {
+                _logger.LogInformation("Renaming profile {Name} cancelled", oldName);
+                return null;
+            }
+            newName = input;
+
+            // An apply or import may have started from the main window while the dialogs were open.
+            if (IsNewProfileBlocked(renaming: true)) return null;
+
+            var wasActive = IsActiveProfile(oldName);
+            // The active name can point at no file (the "Default" fresh settings start with), so
+            // the prompt lets it through. The renamed profile's mods are not the installed ones.
+            var takesActiveName = !wasActive && IsActiveProfile(newName);
+
+            await _profileService.RenameProfileAsync(oldName, newName, _settings.Settings.ProfilesPath);
+            RenameCompanionSnapshot(oldName, newName);
+
+            if (wasActive)
+            {
+                // Set before the list refresh selects the new name, so it is not applied again.
+                _settings.Settings.ActiveProfileName = newName;
+                await _settings.SaveAsync();
+            }
+            else if (takesActiveName)
+            {
+                await ForgetActiveProfileAsync();
+            }
+            await RefreshProfileListAsync();
+            StatusMessage = _localization.GetString("status.profile_renamed", oldName, newName);
+            return newName;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Renaming profile {OldName} to {NewName} failed", oldName, newName);
+            StatusMessage = _localization.GetString("status.profile_rename_error", oldName);
+            return null;
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanModify))]
@@ -2631,6 +2721,7 @@ public partial class MainWindowViewModel : ViewModelBase
         await vm.LoadProfilesAsync(_settings.Settings.ProfilesPath);
         vm.ImportProfileFile = (path, onImportStarted) => ImportProfileFileAsync(path, onImportStarted);
         vm.CreateProfileFromSave = CreateProfileFromSaveAsync;
+        vm.RenameProfile = RenameProfileAsync;
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 

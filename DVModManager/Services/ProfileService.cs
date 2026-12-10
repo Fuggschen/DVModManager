@@ -76,6 +76,34 @@ public class ProfileService : IProfileService
         return Task.CompletedTask;
     }
 
+    public async Task RenameProfileAsync(string oldName, string newName, string profilesPath)
+    {
+        if (string.IsNullOrWhiteSpace(newName))
+            throw new ArgumentException("A profile name can't be empty.", nameof(newName));
+        if (oldName == newName) return;
+
+        var oldPath = GetProfileFilePath(oldName, profilesPath);
+        var newPath = GetProfileFilePath(newName, profilesPath);
+        var json = await File.ReadAllTextAsync(oldPath);
+        var profile = JsonSerializer.Deserialize<ModProfile>(json, JsonOptions)
+            ?? throw new InvalidDataException($"Profile file {oldPath} is empty.");
+        profile.Name = newName;
+        profile.LastModifiedAt = DateTime.UtcNow;
+        json = JsonSerializer.Serialize(profile, JsonOptions);
+        // Names are compared ignoring case, so a name that only changes the case of this
+        // profile's own name counts as taken too.
+        if (IsFileNameTaken(newPath))
+            throw new IOException($"A profile named {newName} already exists.");
+
+        // Written before the old file goes, so a failed write leaves the profile as it was.
+        // CreateNew still refuses a file that appears in the meantime.
+        await using (var stream = new FileStream(newPath, FileMode.CreateNew))
+        await using (var writer = new StreamWriter(stream))
+            await writer.WriteAsync(json);
+        File.Delete(oldPath);
+        _logger.LogInformation("Renamed profile {OldName} to {NewName}", oldName, newName);
+    }
+
     public async Task<string> ExportProfileAsync(ModProfile profile, string destinationFilePath)
     {
         var json = JsonSerializer.Serialize(profile, JsonOptions);
@@ -211,6 +239,54 @@ public class ProfileService : IProfileService
             _logger.LogWarning(ex, "Ignoring unreadable DVModProfiles snapshot {Path}", path);
         }
         return result;
+    }
+
+    /// <summary>
+    /// Whether a file with the name of <paramref name="path"/> exists, ignoring case. Checked by
+    /// listing the folder, so it holds on Linux too, where File.Exists tells "default.json" and
+    /// "Default.json" apart.
+    /// </summary>
+    private static bool IsFileNameTaken(string path)
+    {
+        var fileName = Path.GetFileName(path);
+        return Directory.EnumerateFiles(Path.GetDirectoryName(path)!)
+            .Any(f => string.Equals(Path.GetFileName(f), fileName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool RenameCompanionSnapshot(string gamePath, string oldName, string newName)
+    {
+        var companionFolder = FindModFolder(gamePath, ModLocalFiles.CompanionModId);
+        if (companionFolder == null) return false;
+
+        var snapshotDir = Path.Combine(companionFolder, "profiles");
+        var oldPath = Path.Combine(snapshotDir, CompanionSnapshotFileName(oldName));
+        var newPath = Path.Combine(snapshotDir, CompanionSnapshotFileName(newName));
+        if (!File.Exists(oldPath))
+        {
+            _logger.LogInformation("No local DVModProfiles settings snapshot for profile {Name} to rename", oldName);
+            return false;
+        }
+
+        // Written by Newtonsoft from ProfileSettings; only Name changes, other fields are kept.
+        var snapshot = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(oldPath)) as System.Text.Json.Nodes.JsonObject
+            ?? throw new InvalidDataException($"DVModProfiles snapshot {oldPath} is not a JSON object.");
+        snapshot["Name"] = newName;
+        var json = snapshot.ToJsonString(JsonOptions);
+        if (IsFileNameTaken(newPath))
+        {
+            _logger.LogWarning(
+                "Local DVModProfiles settings snapshot of profile {OldName} not renamed, one for {NewName} already exists",
+                oldName, newName);
+            return false;
+        }
+
+        using (var writer = new StreamWriter(new FileStream(newPath, FileMode.CreateNew)))
+            writer.Write(json);
+        File.Delete(oldPath);
+        _logger.LogInformation(
+            "Renamed the local DVModProfiles settings snapshot of profile {OldName} to {NewName}; a copy in Steam Cloud is left as it is",
+            oldName, newName);
+        return true;
     }
 
     /// <summary>

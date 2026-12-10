@@ -647,7 +647,7 @@ public class DialogService : IDialogService
         return result;
     }
 
-    public async Task<string?> ShowNewProfileNameAsync(string initialName)
+    public async Task<string?> ShowNewProfileNameAsync(string initialName, string? title = null, string? message = null)
     {
         var owner = GetDialogOwner();
         if (owner == null) return null;
@@ -669,7 +669,7 @@ public class DialogService : IDialogService
 
         var dialog = new Window
         {
-            Title = _loc.GetString("dialog.new_profile_title"),
+            Title = title ?? _loc.GetString("dialog.new_profile_title"),
             Width = 420,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
@@ -682,7 +682,7 @@ public class DialogService : IDialogService
                 {
                     new TextBlock
                     {
-                        Text = _loc.GetString("dialog.new_profile_message"),
+                        Text = message ?? _loc.GetString("dialog.new_profile_message"),
                         TextWrapping = TextWrapping.Wrap
                     },
                     nameBox,
