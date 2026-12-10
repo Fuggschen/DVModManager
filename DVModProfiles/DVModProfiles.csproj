@@ -5,6 +5,7 @@
 		<LangVersion>latest</LangVersion>
 		<Nullable>enable</Nullable>
 		<WarningsAsErrors>CS8600;CS8602;CS8603</WarningsAsErrors>
+		<DefaultItemExcludes>$(DefaultItemExcludes);DVModProfiles.Multiplayer/**</DefaultItemExcludes>
 	</PropertyGroup>
 
 	<!--
@@ -37,11 +38,22 @@
 		<Reference Include="UnityEngine.IMGUIModule"/>
 		<Reference Include="UnityEngine.UIModule"/>
 		<Reference Include="UnityEngine.UI"/>
+		<Reference Include="Unity.TextMeshPro"/>
 	</ItemGroup>
 
 	<!-- Mod Loader -->
 	<ItemGroup>
-		<PackageReference Include="UnityModManager" Version="0.27.2"/>
+		<PackageReference Include="UnityModManager" Version="0.27.2" NoWarn="NU1605"/>
+	</ItemGroup>
+
+	<!-- Multiplayer is its own DLL that's only loaded when the mod is present. -->
+	<ItemGroup>
+		<ProjectReference Include="DVModProfiles.Multiplayer\DVModProfiles.Multiplayer.csproj" ReferenceOutputAssembly="false"/>
+	</ItemGroup>
+
+	<!-- Unity Analyzers: Unity-aware null checks and other Unity-specific diagnostics -->
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Unity.Analyzers" Version="1.27.0" PrivateAssets="all"/>
 	</ItemGroup>
 
 	<!-- Null Checking -->
