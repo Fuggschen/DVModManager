@@ -56,11 +56,6 @@ public partial class ServerBrowserViewModel : ViewModelBase
     /// <summary>"12 ready, 3 to download, ..." for the selected server.</summary>
     [ObservableProperty] private string _summary = "";
 
-    /// <summary>Shown when the server runs another Multiplayer mod version than the installed one.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasVersionWarning))]
-    private string? _versionWarning;
-
     /// <summary>Result of the last Save Modlist, shown under the buttons.</summary>
     [ObservableProperty] private string? _statusMessage;
 
@@ -71,7 +66,6 @@ public partial class ServerBrowserViewModel : ViewModelBase
     public bool HasError => ErrorMessage != null;
     public bool IsEmpty => !IsLoading && ErrorMessage == null && Servers.Count == 0;
     public bool HasSelection => SelectedServer != null;
-    public bool HasVersionWarning => VersionWarning != null;
 
     /// <summary>The server to prepare once the dialog closes; null when the user closed it otherwise.</summary>
     public MultiplayerServer? JoinServer { get; private set; }
@@ -211,7 +205,6 @@ public partial class ServerBrowserViewModel : ViewModelBase
         {
             SelectedServerProfile = null;
             Summary = "";
-            VersionWarning = null;
             return;
         }
 
@@ -227,14 +220,6 @@ public partial class ServerBrowserViewModel : ViewModelBase
             result.Mods.Count(m => m.State is ServerModState.OtherVersion or ServerModState.Download),
             result.Mods.Count(m => m.State == ServerModState.NoAutoDownload),
             deactivated);
-
-        var installedMultiplayer = installed.FirstOrDefault(m =>
-            !m.IsPlaceholder && m.Id.Equals(ProfileService.MultiplayerModId, StringComparison.OrdinalIgnoreCase));
-        var serverVersion = value.Server.MultiplayerVersion;
-        VersionWarning = installedMultiplayer != null && serverVersion.Length > 0
-                         && !Helpers.VersionMatcher.Matches(serverVersion, installedMultiplayer.Version)
-            ? _loc.GetString("server.multiplayer_version_differs", serverVersion, installedMultiplayer.Version)
-            : null;
     }
 
     /// <summary>Shows the choice DVModProfiles already has for the server, if any.</summary>

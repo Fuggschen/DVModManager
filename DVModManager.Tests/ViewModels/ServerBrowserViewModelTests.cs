@@ -140,21 +140,6 @@ public class ServerBrowserViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task SelectingAServer_WithAnotherMultiplayerVersion_Warns()
-    {
-        _lobby.Servers = [Server("Old", 1, "0.1.15.0"), Server("Current", 1, "0.1.16.0")];
-        var vm = CreateVm(Installed("Multiplayer", "0.1.16.0"));
-        await vm.LoadAsync();
-
-        vm.SelectedServer = vm.Servers.Single(s => s.Name == "Old");
-        Assert.True(vm.HasVersionWarning);
-        Assert.Equal(_loc.GetString("server.multiplayer_version_differs", "0.1.15.0", "0.1.16.0"), vm.VersionWarning);
-
-        vm.SelectedServer = vm.Servers.Single(s => s.Name == "Current");
-        Assert.False(vm.HasVersionWarning);
-    }
-
-    [Fact]
     public async Task ClearingTheSelection_ClearsTheDetails()
     {
         _lobby.Servers = [Server("Club", 1)];

@@ -434,7 +434,6 @@ server.mod.no_auto_download,No automatic download,Kein automatischer Download,Pa
 server.error,Could not load the server list: {0},Serverliste konnte nicht geladen werden: {0},Impossible de charger la liste des serveurs : {0},
 server.profile_name,MP: {0},MP: {0},MP : {0},
 server.summary,"{0} ready, {1} to download or switch, {2} missing. {3} of your mods will be turned off.","{0} bereit, {1} zum Herunterladen oder Wechseln, {2} fehlen. {3} deiner Mods werden deaktiviert.","{0} prêts, {1} à télécharger ou changer, {2} manquants. {3} de vos mods seront désactivés.",
-server.multiplayer_version_differs,"This server runs Multiplayer {0}, you have {1}. Save & Activate switches to {0}.","Dieser Server nutzt Multiplayer {0}, du hast {1}. Speichern & aktivieren wechselt auf {0}.","Ce serveur utilise Multiplayer {0}, vous avez {1}. Enregistrer et activer passe à la version {0}.",
 server.modlist_saved,"Saved as profile ""{0}"".",Als Profil „{0}“ gespeichert.,Enregistré comme profil « {0} ».,
 toolbar.join_game,Join Game…,Spiel beitreten…,Rejoindre une partie…,
 toolbar.start_game.more,More ways to start,Weitere Startoptionen,Autres façons de lancer,
