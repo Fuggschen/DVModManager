@@ -31,6 +31,7 @@ public static class SettingsApplier
         string selfId = Main.ModEntry.Info.Id;
         int written = 0;
         int appliedLive = 0;
+        int alreadyMatched = 0;
         var notLive = new List<string>();
 
         foreach (UnityModManager.ModEntry mod in UnityModManager.modEntries)
@@ -55,9 +56,16 @@ public static class SettingsApplier
                 continue;
             }
 
-            if (ApplySettingsLive(mod, xml, out string reason))
+            if (ApplySettingsLive(mod, xml, out bool matched, out string reason))
             {
-                appliedLive++;
+                if (matched)
+                {
+                    alreadyMatched++;
+                }
+                else
+                {
+                    appliedLive++;
+                }
             }
             else
             {
@@ -70,7 +78,7 @@ public static class SettingsApplier
         if (missing.Count > 0)
         {
             Main.Logger.Log($"Profile '{settings.Name}' has settings for {missing.Count} mod(s) that aren't " +
-                            $"installed; they were skipped: {string.Join(", ", missing)}");
+                            $"installed so they were skipped: {string.Join(", ", missing)}");
         }
 
         if (notLive.Count > 0)
@@ -80,12 +88,16 @@ public static class SettingsApplier
         }
 
         Main.Logger.Log($"Applied profile '{settings.Name}': {written} mod settings restored " +
-                        $"({appliedLive} applied live)");
+                        $"({appliedLive} applied live, {alreadyMatched} already matched)");
     }
 
-    // Patches a running mod's live settings object in place from profile XML
-    private static bool ApplySettingsLive(UnityModManager.ModEntry mod, string xml, out string reason)
+    // Patches a running mod's live settings object in place from profile XML. A mod whose live
+    // settings already match is left alone: one that syncs its own settings with a multiplayer
+    // host may well have got there first.
+    private static bool ApplySettingsLive(UnityModManager.ModEntry mod, string xml, out bool matched,
+                                          out string reason)
     {
+        matched = false;
         try
         {
             Assembly? assembly = mod.Assembly;
@@ -114,13 +126,21 @@ public static class SettingsApplier
 
             object target = live[0];
 
+            var serializer = new XmlSerializer(settingsType);
             object updated;
             using (var reader = new StringReader(xml))
             {
-                updated = new XmlSerializer(settingsType).Deserialize(reader);
+                updated = serializer.Deserialize(reader);
             }
 
-            CopyPublicMembers(updated, target, settingsType);
+            if (SameXml(serializer, target, updated))
+            {
+                matched = true;
+                reason = "";
+                return true;
+            }
+
+            CopyXmlMembers(updated, target, settingsType);
 
             if (target is IDrawable drawable)
             {
@@ -217,21 +237,49 @@ public static class SettingsApplier
         }
     }
 
-    private static void CopyPublicMembers(object from, object to, Type type)
+    // Whether two settings objects save to the same XML
+    private static bool SameXml(XmlSerializer serializer, object a, object b)
+    {
+        try
+        {
+            return ToXml(serializer, a) == ToXml(serializer, b);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string ToXml(XmlSerializer serializer, object settings)
+    {
+        using var writer = new StringWriter();
+        serializer.Serialize(writer, settings);
+        return writer.ToString();
+    }
+
+    // Copies only the members the settings XML carries. Anything else public on the object is the
+    // mod's own runtime state.
+    private static void CopyXmlMembers(object from, object to, Type type)
     {
         foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
         {
-            field.SetValue(to, field.GetValue(from));
+            if (!field.IsInitOnly && !field.IsLiteral && !IsXmlIgnored(field))
+            {
+                field.SetValue(to, field.GetValue(from));
+            }
         }
 
         foreach (PropertyInfo prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (prop.CanRead && prop.CanWrite && prop.GetIndexParameters().Length == 0)
+            if (prop.GetGetMethod() != null && prop.GetSetMethod() != null && prop.GetIndexParameters().Length == 0
+                && !IsXmlIgnored(prop))
             {
                 prop.SetValue(to, prop.GetValue(from, null), null);
             }
         }
     }
+
+    private static bool IsXmlIgnored(MemberInfo member) => Attribute.IsDefined(member, typeof(XmlIgnoreAttribute));
 
     private static Type[] SafeGetTypes(Assembly assembly)
     {
