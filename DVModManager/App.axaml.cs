@@ -101,6 +101,10 @@ public class App : Application
 
         // HTTP — named clients so every consumer pools connections (M7) and the
         // User-Agent is set exactly once instead of per request.
+        // Every client races IPv6 against IPv4: hosts like GitHub and the lobby server have
+        // both, and without the race a broken IPv6 route ends in a timeout (mostly on Linux).
+        services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() =>
+            new System.Net.Http.SocketsHttpHandler { ConnectCallback = DualStackConnector.ConnectAsync }));
         services.AddHttpClient("github", c =>
         {
             c.Timeout = TimeSpan.FromSeconds(60);
