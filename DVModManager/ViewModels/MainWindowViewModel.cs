@@ -2417,6 +2417,11 @@ public partial class MainWindowViewModel : ViewModelBase
                 if (m.ModInfo.PendingUpdate != null)
                     pendingUpdates.TryAdd(m.Id, m.ModInfo.PendingUpdate);
 
+            // The selected row is replaced too: find its successor by Id, or the details
+            // panel keeps showing the old row's state, such as an update that is installed now.
+            var selectedId = SelectedMod?.Id;
+            var selectedWasActive = SelectedMod?.IsActive;
+
             // Dispose VMs being replaced so their LanguageChanged subscriptions
             // don't accumulate across refreshes (H9).
             foreach (var vm in AvailableMods.Concat(ActiveMods))
@@ -2434,6 +2439,16 @@ public partial class MainWindowViewModel : ViewModelBase
                     vm.ApplyUpdate(pending);
                 if (mod.IsActive) ActiveMods.Add(vm);
                 else AvailableMods.Add(vm);
+            }
+
+            if (!string.IsNullOrEmpty(selectedId))
+            {
+                // An Id can be in both lists, so prefer the copy in the list it was selected in
+                var successors = AvailableMods.Concat(ActiveMods)
+                    .Where(v => string.Equals(v.Id, selectedId, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                SelectedMod = successors.FirstOrDefault(v => v.IsActive == selectedWasActive)
+                    ?? successors.FirstOrDefault();
             }
 
             ApplyFilters();
