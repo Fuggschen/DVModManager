@@ -86,7 +86,7 @@
             <ListBox x:Name="ModListBox"
                      Grid.Row="2"
                      ItemsSource="{Binding #Root.Mods}"
-                     SelectedItem="{Binding #Root.SelectedMod, Mode=TwoWay}"
+                     SelectedItem="{Binding #Root.SelectedMod, Mode=OneWay}"
                      Background="Transparent"
                      BorderThickness="0"
                      Padding="4,4,16,4"

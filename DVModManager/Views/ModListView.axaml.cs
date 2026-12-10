@@ -134,6 +134,11 @@ public partial class ModListView : UserControl
     {
         if (DataContext is not MainWindowViewModel vm) return;
         var item = (sender as ListBox)?.SelectedItem;
+        // Both lists show the one shared selection. A pick in the other list clears this
+        // list's selection too, and that must not wipe the pick.
+        if (item == null && ((object?)vm.SelectedMod ?? vm.SelectedGroup) is { } current
+            && Mods?.Cast<object>().Contains(current) != true)
+            return;
         if (item is ModGroupHeaderViewModel gvm)
         {
             vm.SelectedGroup = gvm;
