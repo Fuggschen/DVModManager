@@ -76,6 +76,26 @@ public partial class ServerBrowserViewModel : ViewModelBase
     /// <summary>The server to prepare once the dialog closes; null when the user closed it otherwise.</summary>
     public MultiplayerServer? JoinServer { get; private set; }
 
+    /// <summary>
+    /// The host settings choice to store for <see cref="JoinServer"/>; null leaves DVModProfiles'
+    /// entry for it as it is.
+    /// </summary>
+    public HostSettingsSync? JoinHostSettingsSync { get; private set; }
+
+    public IReadOnlyList<HostSettingsSyncOption> HostSettingsSyncOptions { get; }
+
+    /// <summary>Whether DVModProfiles is installed, which is what syncs the host's settings in game.</summary>
+    [ObservableProperty] private bool _canSyncHostSettings;
+
+    [ObservableProperty] private bool _syncHostSettings;
+
+    [ObservableProperty] private HostSettingsSyncOption _selectedHostSettingsSync;
+
+    /// <summary>
+    /// DVModProfiles' folder, or null when it is not installed. Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<string?> GetCompanionModFolder { get; set; } = () => null;
+
     /// <summary>The installed mods, placeholders included. Set by the caller before the dialog opens.</summary>
     public Func<IReadOnlyList<ModInfo>> GetInstalledMods { get; set; } = () => [];
 
@@ -96,6 +116,10 @@ public partial class ServerBrowserViewModel : ViewModelBase
         _settings = settings;
         _loc = loc;
         _logger = logger;
+        HostSettingsSyncOptions = Enum.GetValues<HostSettingsSync>()
+            .Select(v => new HostSettingsSyncOption(v, loc.GetString("server.sync." + v.ToString().ToLowerInvariant())))
+            .ToList();
+        _selectedHostSettingsSync = HostSettingsSyncOptions.Single(o => o.Value == HostSettingsSync.Always);
     }
 
     /// <summary>Reads the saved profiles (for download links) and the server list.</summary>
@@ -182,6 +206,7 @@ public partial class ServerBrowserViewModel : ViewModelBase
     {
         StatusMessage = null;
         SelectedServerMods.Clear();
+        ShowHostSettingsSync(value?.Server.Name);
         if (value == null)
         {
             SelectedServerProfile = null;
@@ -212,6 +237,27 @@ public partial class ServerBrowserViewModel : ViewModelBase
             : null;
     }
 
+    /// <summary>Shows the choice DVModProfiles already has for the server, if any.</summary>
+    private void ShowHostSettingsSync(string? server)
+    {
+        var folder = GetCompanionModFolder();
+        CanSyncHostSettings = folder != null;
+        HostSettingsSync? stored = null;
+        if (folder != null && server != null)
+        {
+            try
+            {
+                stored = Helpers.HostSettingsPreferences.Read(folder, server);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+            {
+                _logger.LogWarning(ex, "Could not read the DVModProfiles host settings choice for {Server}", server);
+            }
+        }
+        SyncHostSettings = stored != null;
+        SelectedHostSettingsSync = HostSettingsSyncOptions.Single(o => o.Value == (stored ?? HostSettingsSync.Always));
+    }
+
     private bool HasServer() => SelectedServer != null;
 
     [RelayCommand(CanExecute = nameof(HasServer))]
@@ -219,6 +265,7 @@ public partial class ServerBrowserViewModel : ViewModelBase
     {
         if (SelectedServer == null) return;
         JoinServer = SelectedServer.Server;
+        JoinHostSettingsSync = CanSyncHostSettings && SyncHostSettings ? SelectedHostSettingsSync.Value : null;
         _logger.LogInformation("Preparing to join server {Name}", JoinServer.Name);
         Close(dialog);
     }
@@ -253,4 +300,10 @@ public partial class ServerBrowserViewModel : ViewModelBase
         _loadCts?.Cancel();
         dialog?.Close();
     }
+}
+
+/// <summary>One entry of the host settings dropdown.</summary>
+public sealed record HostSettingsSyncOption(HostSettingsSync Value, string Label)
+{
+    public override string ToString() => Label;
 }

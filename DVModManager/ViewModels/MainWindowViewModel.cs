@@ -1545,11 +1545,39 @@ public partial class MainWindowViewModel : ViewModelBase
         var vm = App.Services.GetRequiredService<ServerBrowserViewModel>();
         vm.GetInstalledMods = AllModInfos;
         vm.SaveModlist = SaveServerModlistAsync;
+        vm.GetCompanionModFolder = CompanionModFolder;
         var dialog = new DVModManager.Views.ServerBrowserDialog { DataContext = vm };
         _ = vm.LoadAsync();
         await dialog.ShowDialog(GetMainWindow());
 
-        if (vm.JoinServer != null) await PrepareServerJoinAsync(vm.JoinServer);
+        if (vm.JoinServer != null) await PrepareServerJoinAsync(vm.JoinServer, vm.JoinHostSettingsSync);
+    }
+
+    private string? CompanionModFolder() => AllModInfos()
+        .FirstOrDefault(m => !m.IsPlaceholder && string.Equals(m.Id, CompanionModId, StringComparison.OrdinalIgnoreCase))
+        ?.FolderPath;
+
+    /// <summary>Writes the server's host settings choice into DVModProfiles' Settings.xml. False when it could not.</summary>
+    private bool StoreHostSettingsSync(string server, HostSettingsSync choice)
+    {
+        // The apply may have moved the mod, so look its folder up again
+        var folder = CompanionModFolder();
+        if (folder == null)
+        {
+            _logger.LogWarning("DVModProfiles is not installed, the host settings choice for {Server} was not stored", server);
+            return false;
+        }
+        try
+        {
+            HostSettingsPreferences.Write(folder, server, server, choice);
+            _logger.LogInformation("Host settings for {Server} set to {Choice} in DVModProfiles", server, choice);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        {
+            _logger.LogError(ex, "Could not store the host settings choice for {Server} in DVModProfiles", server);
+            return false;
+        }
     }
 
     private List<ModInfo> AllModInfos() => AvailableMods.Concat(ActiveMods).Select(v => v.ModInfo).ToList();
@@ -1582,7 +1610,7 @@ public partial class MainWindowViewModel : ViewModelBase
     /// the same name, and applies it. The apply overview lists every change first, the
     /// Multiplayer version switch included, and can still be cancelled.
     /// </summary>
-    private async Task PrepareServerJoinAsync(MultiplayerServer server)
+    private async Task PrepareServerJoinAsync(MultiplayerServer server, HostSettingsSync? hostSettingsSync)
     {
         if (IsNewProfileBlocked()) return;
 
@@ -1610,7 +1638,9 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        StatusMessage = _localization.GetString("status.server_prepared", server.Name);
+        StatusMessage = hostSettingsSync is { } choice && !StoreHostSettingsSync(server.Name, choice)
+            ? _localization.GetString("status.host_settings_failed", server.Name)
+            : _localization.GetString("status.server_prepared", server.Name);
         var start = await _dialogService.ConfirmAsync(
             _localization.GetString("dialog.server_ready_title"),
             _localization.GetString("dialog.server_ready_message", server.Name),

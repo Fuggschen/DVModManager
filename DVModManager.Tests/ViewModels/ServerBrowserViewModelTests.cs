@@ -184,6 +184,44 @@ public class ServerBrowserViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task SelectingAServer_ShowsItsStoredHostSettingsChoice_AndPrepareJoinHandsItOn()
+    {
+        var companion = Path.Combine(_workDir, "DVModProfiles");
+        Directory.CreateDirectory(companion);
+        DVModManager.Helpers.HostSettingsPreferences.Write(companion, "Club", "Club", HostSettingsSync.Never);
+        _lobby.Servers = [Server("Club", 1)];
+        var vm = CreateVm();
+        vm.GetCompanionModFolder = () => companion;
+        await vm.LoadAsync();
+
+        vm.SelectedServer = vm.Servers[0];
+
+        Assert.True(vm.CanSyncHostSettings);
+        Assert.True(vm.SyncHostSettings);
+        Assert.Equal(HostSettingsSync.Never, vm.SelectedHostSettingsSync.Value);
+
+        vm.SelectedHostSettingsSync = vm.HostSettingsSyncOptions.Single(o => o.Value == HostSettingsSync.Once);
+        vm.PrepareJoinCommand.Execute(null);
+
+        Assert.Equal(HostSettingsSync.Once, vm.JoinHostSettingsSync);
+    }
+
+    [Fact]
+    public async Task PrepareJoin_WithTheSyncBoxOff_LeavesTheHostSettingsChoiceAlone()
+    {
+        _lobby.Servers = [Server("Club", 1)];
+        var vm = CreateVm();
+        vm.GetCompanionModFolder = () => _workDir;
+        await vm.LoadAsync();
+        vm.SelectedServer = vm.Servers[0];
+
+        Assert.False(vm.SyncHostSettings);
+        vm.PrepareJoinCommand.Execute(null);
+
+        Assert.Null(vm.JoinHostSettingsSync);
+    }
+
+    [Fact]
     public async Task Close_LeavesNoServerToJoin()
     {
         _lobby.Servers = [Server("Club", 1)];
