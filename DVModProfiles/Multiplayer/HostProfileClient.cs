@@ -69,6 +69,7 @@ internal static class HostProfileClient
 
         // It's the host's save being played, so nothing changed while playing belongs to our profiles
         SettingsAutoCapture.ForgetSession();
+        BorrowedSettings.BeginSession();
     }
 
     public static void Stop()
@@ -90,7 +91,7 @@ internal static class HostProfileClient
             open.RequestClose(PopupClosedByAction.Abortion, "");
         }
 
-        BorrowedSettings.Restore();
+        BorrowedSettings.EndSession();
     }
 
     // The host is sharing its settings, but in a form this version can't read
@@ -220,8 +221,8 @@ internal static class HostProfileClient
         string who = label == "" ? "The host" : $"The host of '{label}'";
         string what = string.IsNullOrEmpty(profileName) ? "its mod settings" : $"its mod settings (profile '{profileName}')";
         string text = $"{who} is sharing {what}. Sync them?\n\n{HostProfilePrompt.CHOICES}\n\n" +
-                      "Your own settings will be restored you leave." +
-                      (server == "" ? " This server can't be told apart from others, so this won't be remembered." : "");
+                      "Your own settings are restored when you leave." +
+                      (server == "" ? " This server can't be identified, so this won't be remembered." : "");
 
         int forConnection = connection;
         prompt = HostProfilePrompt.Show(pm, prefab, text, choice =>

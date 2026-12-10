@@ -38,6 +38,7 @@
 		<Reference Include="UnityEngine.IMGUIModule"/>
 		<Reference Include="UnityEngine.UIModule"/>
 		<Reference Include="UnityEngine.UI"/>
+		<Reference Include="Unity.TextMeshPro"/>
 	</ItemGroup>
 
 	<!-- Mod Loader -->

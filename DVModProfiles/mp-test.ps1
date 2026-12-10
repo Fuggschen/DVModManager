@@ -74,7 +74,7 @@ if ($Deploy) {
 	foreach ($install in $GamePath, $ClientPath) {
 		$modDir = Join-Path $install "Mods/$modId"
 		if (!(Test-Path $modDir)) { throw "Mod install dir not found: $modDir. Install the mod once, or run -Setup." }
-		Copy-Item -Force -Path "build/$modId.dll" -Destination $modDir
+		Copy-Item -Force -Path "build/$modId.dll","build/$modId.Multiplayer.dll" -Destination $modDir
 		Copy-Item -Force -Path "info.json" -Destination $modDir
 	}
 
