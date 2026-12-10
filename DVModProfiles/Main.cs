@@ -74,8 +74,17 @@ public static class Main
         GUILayout.Label("Host mod settings for multiplayer servers (also changeable from the server browser):");
         foreach (HostProfilePreference server in servers)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label($"    {server.Label}: {HostProfiles.Describe(server.Server, server.Choice)}");
+            // Boxed, so its buttons still read as part of it however far the window spreads them
+            GUILayout.BeginHorizontal(GUI.skin.box);
+            GUILayout.Label($"{server.Label}: {HostProfiles.Describe(server.Server, server.Choice)}");
+
+            int current = Array.IndexOf(PickableChoices, server.Choice);
+            int picked = GUILayout.Toolbar(current, PickableChoiceLabels, GUILayout.ExpandWidth(false));
+            if (picked != current && picked >= 0)
+            {
+                HostProfiles.Set(server.Server, server.Label, PickableChoices[picked]);
+            }
+
             if (GUILayout.Button("Forget", GUILayout.ExpandWidth(false)))
             {
                 HostProfiles.Forget(server.Server);
@@ -84,6 +93,11 @@ public static class Main
             GUILayout.EndHorizontal();
         }
     }
+
+    private static readonly HostProfileChoice[] PickableChoices =
+        [HostProfileChoice.Always, HostProfileChoice.Once, HostProfileChoice.Never];
+
+    private static readonly string[] PickableChoiceLabels = ["Always", "Once", "Never"];
 
     private static List<UnityModManager.ModEntry>? shareableMods;
 
