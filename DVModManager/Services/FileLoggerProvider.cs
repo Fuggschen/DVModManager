@@ -1,3 +1,4 @@
+using DVModManager.Models;
 using Microsoft.Extensions.Logging;
 
 namespace DVModManager.Services;
@@ -37,8 +38,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
         {
             try
             {
-                var path = Path.Combine(_logDirectory,
-                    $"dvmm-{DateTime.Now:yyyy-MM-dd}.log");
+                var path = ManagerStorage.LogFilePath(_logDirectory, DateTime.Now);
                 File.AppendAllText(path, line + Environment.NewLine);
             }
             catch { /* never crash the logger */ }

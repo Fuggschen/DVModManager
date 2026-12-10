@@ -41,9 +41,11 @@ public class UmmLoaderServiceTests : IDisposable
     {
         private readonly UmmPayloadInfo _payload;
         public StubPayloadService(UmmPayloadInfo payload) => _payload = payload;
-        public Task<UmmPayloadInfo?> GetPayloadAsync(IProgress<double>? progress = null,
+        public Task<UmmPayloadInfo?> GetPayloadAsync(string? version = null, UmmSource source = UmmSource.Official,
+            IProgress<double>? progress = null,
             CancellationToken ct = default) => Task.FromResult<UmmPayloadInfo?>(_payload);
         public UmmPayloadInfo? ImportFromZip(string zipPath) => _payload;
+        public UmmPackageCheck CheckPackage(string zipPath) => new(UmmPackageProblem.None, _payload.Version, []);
     }
 
     private string CreateGameWithEntryAssembly()

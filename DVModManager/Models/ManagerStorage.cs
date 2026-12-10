@@ -57,6 +57,13 @@ public static class ManagerStorage
 
     public static string SettingsFilePath => Path.Combine(ConfigDirectory, SettingsFileName);
 
+    /// <summary>Where the log files are written; they stay here when the storage folder moves.</summary>
+    public static string LogsDirectory => Path.Combine(ConfigDirectory, "logs");
+
+    /// <summary>The log file for <paramref name="day"/> in <paramref name="logsDirectory"/>; one file per day.</summary>
+    public static string LogFilePath(string logsDirectory, DateTime day) =>
+        Path.Combine(logsDirectory, $"dvmm-{day:yyyy-MM-dd}.log");
+
     /// <summary>
     /// Characters invalid in profile file names on either Windows or Unix (M4).
     /// A fixed set (not <see cref="Path.GetInvalidFileNameChars"/>) so a profile

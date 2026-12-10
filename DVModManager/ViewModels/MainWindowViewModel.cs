@@ -130,7 +130,8 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             SetBusy(_localization.GetString("busy.installing_loader"));
-            var ok = await _loaderService.InstallAsync(gamePath);
+            var ok = await _loaderService.InstallAsync(gamePath,
+                source: AppSettings.ParseUmmSource(_settings.Settings.UmmSource));
             ClearBusy();
 
             var installed = _loaderService.GetStatus(gamePath);

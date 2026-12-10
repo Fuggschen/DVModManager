@@ -21,6 +21,8 @@ public interface IDialogService
     Task<IReadOnlyList<string>> OpenFilesAsync(string title, string filterName, string[] extensions);
     Task<string?> SaveFileAsync(string title, string filterName, string[] extensions, string defaultName);
     Task ShowMessageAsync(string title, string message);
+    /// <summary>Shows an error with an "Open log" button next to OK, for failures whose details are in the log.</summary>
+    Task ShowErrorAsync(string title, string message);
     Task<bool> ConfirmAsync(string title, string message);
     Task<bool> ConfirmAsync(string title, string message, string confirmLabel, string cancelLabel);
     /// <summary>Shows a list of failed downloads with "Open on Nexus" and "Cancel" buttons. Returns true if the user chose "Open on Nexus".</summary>

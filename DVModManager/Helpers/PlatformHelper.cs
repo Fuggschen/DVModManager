@@ -7,6 +7,27 @@ namespace DVModManager.Helpers;
 public static class PlatformHelper
 {
     /// <summary>
+    /// Opens a text file the app wrote itself, such as a log, in the default editor.
+    /// Never pass a path that comes from a mod or download: on Windows the
+    /// shell runs executables.
+    /// </summary>
+    public static void OpenOwnTextFile(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            else
+                Open(path);
+        }
+        catch
+        {
+            // No editor registered: show the file in its folder instead.
+            Open(path);
+        }
+    }
+
+    /// <summary>
     /// Opens a URL in the default browser or a folder in the default file manager,
     /// using the appropriate mechanism for the current OS.
     /// </summary>

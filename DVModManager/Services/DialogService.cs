@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using DVModManager.Helpers;
 using DVModManager.Models;
 
 namespace DVModManager.Services;
@@ -144,6 +145,60 @@ public class DialogService : IDialogService
         dialog.Content = BuildMessageContent(message, dialog.Close);
 
         await dialog.ShowDialog(owner);
+    }
+
+    public async Task ShowErrorAsync(string title, string message)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return;
+
+        var dialog = new Window
+        {
+            Title = title,
+            Width = 420,
+            MaxHeight = 600,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+
+        var logButton = new Button { Content = _loc.GetString("dialog.button.open_log"), Padding = new Avalonia.Thickness(16, 6) };
+        logButton.Click += (_, _) => OpenTodaysLog();
+        var okButton = new Button { Content = _loc.GetString("dialog.button.ok"), Padding = new Avalonia.Thickness(16, 6), IsDefault = true };
+        okButton.Click += (_, _) => dialog.Close();
+
+        dialog.Content = new StackPanel
+        {
+            Margin = new Avalonia.Thickness(20),
+            Spacing = 16,
+            Children =
+            {
+                new ScrollViewer
+                {
+                    MaxHeight = 280,
+                    Content = new TextBlock { Text = message, TextWrapping = Avalonia.Media.TextWrapping.Wrap }
+                },
+                new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    Spacing = 12,
+                    Children = { logButton, okButton }
+                }
+            }
+        };
+
+        await dialog.ShowDialog(owner);
+    }
+
+    /// <summary>Opens today's log, or the log folder when nothing was logged today.</summary>
+    private static void OpenTodaysLog()
+    {
+        var logFile = ManagerStorage.LogFilePath(ManagerStorage.LogsDirectory, DateTime.Now);
+        if (File.Exists(logFile))
+            PlatformHelper.OpenOwnTextFile(logFile);
+        else if (Directory.Exists(ManagerStorage.LogsDirectory))
+            PlatformHelper.Open(ManagerStorage.LogsDirectory);
     }
 
     public async Task<bool> ConfirmAsync(string title, string message)

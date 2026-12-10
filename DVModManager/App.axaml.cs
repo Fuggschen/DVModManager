@@ -36,7 +36,7 @@ public class App : Application
 
         // Catch unhandled exceptions on any thread and surface them in the status bar / console
         // Use the shared resolver so logs land with settings, incl. XDG_CONFIG_HOME on Linux (H8)
-        var logDir = Path.Combine(ManagerStorage.ConfigDirectory, "logs");
+        var logDir = ManagerStorage.LogsDirectory;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             var ex = e.ExceptionObject as Exception;
@@ -46,7 +46,7 @@ public class App : Application
             try
             {
                 Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, $"dvmm-{DateTime.Now:yyyy-MM-dd}.log"), entry);
+                File.AppendAllText(ManagerStorage.LogFilePath(logDir, DateTime.Now), entry);
             }
             catch { }
             Console.Error.WriteLine(entry);
@@ -59,7 +59,7 @@ public class App : Application
             try
             {
                 Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, $"dvmm-{DateTime.Now:yyyy-MM-dd}.log"), entry);
+                File.AppendAllText(ManagerStorage.LogFilePath(logDir, DateTime.Now), entry);
             }
             catch { }
             Console.Error.WriteLine(entry);
@@ -91,7 +91,7 @@ public class App : Application
     private static void ConfigureServices(IServiceCollection services)
     {
         // Logging
-        var logDir = Path.Combine(ManagerStorage.ConfigDirectory, "logs");
+        var logDir = ManagerStorage.LogsDirectory;
         services.AddLogging(b =>
         {
             b.AddConsole();

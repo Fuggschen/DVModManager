@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DVModManager.Models;
@@ -88,6 +89,9 @@ public partial class SettingsViewModel : ViewModelBase
         RuntimeChannel = AvailableRuntimeChannels.Contains(settings.MonoRuntimeChannel)
             ? settings.MonoRuntimeChannel
             : nameof(MonoRuntimeChannel.Standard);
+        _loadingLoaderSource = true;
+        SelectedLoaderSourceIndex = (int)AppSettings.ParseUmmSource(settings.UmmSource);
+        _loadingLoaderSource = false;
         Saved = false;
         RefreshLoaderState();
         RefreshRuntimeState();
@@ -103,6 +107,7 @@ public partial class SettingsViewModel : ViewModelBase
         settings.ThemeVariant = ThemeVariant;
         settings.Language = Language;
         settings.UmmLoaderMethod = LoaderMethod;
+        settings.UmmSource = LoaderSource.ToString();
         settings.MonoRuntimeChannel = RuntimeChannel;
     }
 
@@ -151,6 +156,36 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private string _loaderButtonContent = "";
     [ObservableProperty] private bool _isLoaderInstalled;
 
+    /// <summary>Labels of the <see cref="UmmSource"/> values, in enum order.</summary>
+    public List<string> AvailableLoaderSources =>
+        [L("settings.loader.source.official"), L("settings.loader.source.alternative")];
+
+    /// <summary>Where the versions come from. Saved as soon as it changes.</summary>
+    [ObservableProperty] private int _selectedLoaderSourceIndex;
+
+    // True while Load() sets the stored source, which must not be saved back.
+    private bool _loadingLoaderSource;
+
+    private UmmSource LoaderSource =>
+        Enum.IsDefined((UmmSource)SelectedLoaderSourceIndex) ? (UmmSource)SelectedLoaderSourceIndex : UmmSource.Official;
+
+    partial void OnSelectedLoaderSourceIndexChanged(int value)
+    {
+        if (_loadingLoaderSource) return;
+        _logger.LogInformation("UMM source set to {Source}", LoaderSource);
+        _settings.Settings.UmmSource = LoaderSource.ToString();
+        _ = _settings.SaveAsync();
+        _ = CheckLoaderUpdateAsync();
+    }
+
+    /// <summary>UMM versions offered by the selected source, newest first.</summary>
+    public ObservableCollection<string> AvailableLoaderVersions { get; } = [];
+
+    /// <summary>Version the install button installs. Set to the newest whenever the list loads.</summary>
+    [ObservableProperty] private string? _selectedLoaderVersion;
+
+    partial void OnSelectedLoaderVersionChanged(string? value) => UpdateLoaderButtonContent();
+
     /// <summary>Re-reads loader state from disk and refreshes the indicator.</summary>
     public void RefreshLoaderState()
     {
@@ -168,8 +203,8 @@ public partial class SettingsViewModel : ViewModelBase
             MethodLabel(status)) ?? "";
 
         IsLoaderInstalled = status?.IsInstalled == true;
-        UpdateLoaderButtonContent(updateAvailable: false);
-        _ = CheckLoaderUpdateAsync();   // silent feed check → fills Latest Version
+        UpdateLoaderButtonContent();
+        _ = CheckLoaderUpdateAsync();   // silent feed check → fills Latest Version and the version list
     }
 
     /// <summary>Plain (untranslated) method names, as UMM itself labels them.</summary>
@@ -180,35 +215,46 @@ public partial class SettingsViewModel : ViewModelBase
         _ => "—"
     };
 
-    private void UpdateLoaderButtonContent(bool updateAvailable)
+    /// <summary>How the selected version compares to the installed one; null when either is unknown.</summary>
+    private int? CompareSelectedToInstalled()
     {
-        if (updateAvailable)
-            LoaderButtonContent = _localization?.GetString("loader.button.update") ?? "";
-        else if (_loaderStatus?.InstalledVersion != null)
-            LoaderButtonContent = _localization?.GetString("loader.button.installed", _loaderStatus.InstalledVersion) ?? "";
-        else
-            LoaderButtonContent = _localization?.GetString("loader.button.install") ?? "";
+        var installed = UmmReleaseFeedService.ParseVersionOrNull(_loaderStatus?.InstalledVersion);
+        var selected = UmmReleaseFeedService.ParseVersionOrNull(SelectedLoaderVersion);
+        return installed == null || selected == null ? null : selected.CompareTo(installed);
+    }
+
+    private void UpdateLoaderButtonContent()
+    {
+        var installed = _loaderStatus?.InstalledVersion;
+        LoaderButtonContent = CompareSelectedToInstalled() switch
+        {
+            > 0 => L("loader.button.update"),
+            < 0 => L("loader.button.install_version", SelectedLoaderVersion),
+            _ when installed != null => L("loader.button.installed", installed),
+            _ when SelectedLoaderVersion != null => L("loader.button.install_version", SelectedLoaderVersion),
+            _ => L("loader.button.install")
+        };
     }
 
     /// <summary>
-    /// Silently checks the UMM feed and fills the "Latest Version" line (and the
-    /// button label) when a newer loader exists. Never pops up anything.
+    /// Silently reads the selected source and fills the "Latest Version" line
+    /// and the version list, selecting the newest. Never pops up anything.
     /// </summary>
     private async Task CheckLoaderUpdateAsync()
     {
+        var source = LoaderSource;
         try
         {
-            var latest = (await _ummFeed.GetCandidatesAsync()).FirstOrDefault();
-            if (latest == null) return;
+            var versions = (await _ummFeed.GetCandidatesAsync(source)).Select(r => r.Version).ToList();
+            // The source may have changed while the list was loading.
+            if (source != LoaderSource) return;
 
-            LoaderIndicatorLatestVersion = _localization?.GetString("loader.indicator.latest_version",
-                latest.Version) ?? "";
-
-            if (_loaderStatus?.InstalledVersion == null) return;
-            var installed = UmmReleaseFeedService.ParseVersionOrNull(_loaderStatus.InstalledVersion);
-            var newest = UmmReleaseFeedService.ParseVersionOrNull(latest.Version);
-            if (installed != null && newest != null && newest > installed)
-                UpdateLoaderButtonContent(updateAvailable: true);
+            LoaderIndicatorLatestVersion = L("loader.indicator.latest_version",
+                versions.Count > 0 ? versions[0] : "—");
+            AvailableLoaderVersions.Clear();
+            foreach (var version in versions)
+                AvailableLoaderVersions.Add(version);
+            SelectedLoaderVersion = versions.FirstOrDefault();
         }
         catch { /* offline — indicator stays as-is */ }
     }
@@ -229,32 +275,104 @@ public partial class SettingsViewModel : ViewModelBase
             return;
         }
 
-        _logger.LogInformation("Installing the UMM loader with method {Method}", LoaderMethod);
-        // The dropdown selection must take effect immediately: apply and persist
-        // it before installing, so the install and the stored setting can never
-        // diverge (Apply() only runs when the dialog is saved).
-        _settings.Settings.UmmLoaderMethod = LoaderMethod;
-        await _settings.SaveAsync();
+        var version = SelectedLoaderVersion;
+        if (CompareSelectedToInstalled() < 0 && !await ConfirmLoaderRollbackAsync(version!))
+            return;
 
-        var ok = await _loaderService.InstallAsync(GamePath);
-        if (!ok)
+        var source = LoaderSource;
+        _logger.LogInformation("Installing UMM {Version} from the {Source} source with method {Method}",
+            version ?? "latest", source, LoaderMethod);
+        await SaveLoaderMethodAsync();
+        await ShowLoaderResultAsync(await _loaderService.InstallAsync(GamePath, version, source));
+    }
+
+    [RelayCommand]
+    private async Task InstallLoaderFromZipAsync()
+    {
+        if (string.IsNullOrWhiteSpace(GamePath)) return;
+        if (_gameDetection.IsGameRunning())
         {
-            // Manual valve: offer a locally downloaded UMM package.
-            var zip = await _dialogService.OpenFileAsync(
-                L("dialog.import_umm_title"), L("file.filter.umm_package"), ["zip"]);
-            if (zip != null)
-                ok = await _loaderService.InstallFromZipAsync(zip, GamePath);
-            else
-                _logger.LogInformation("Manual UMM package selection cancelled");
+            _logger.LogInformation("UMM loader install blocked, the game is running");
+            await _dialogService.ShowMessageAsync(
+                L("settings.section.loader"), L("status.game_running_locked"));
+            return;
         }
 
+        var picked = await PickLoaderZipAsync();
+        if (picked is not var (zip, version)) return;
+
+        var installed = UmmReleaseFeedService.ParseVersionOrNull(_loaderStatus?.InstalledVersion);
+        if (UmmReleaseFeedService.ParseVersionOrNull(version) < installed && !await ConfirmLoaderRollbackAsync(version))
+            return;
+
+        _logger.LogInformation("Installing UMM from {Path} with method {Method}", zip, LoaderMethod);
+        await SaveLoaderMethodAsync();
+        await ShowLoaderResultAsync(await _loaderService.InstallFromZipAsync(zip, GamePath));
+    }
+
+    /// <summary>
+    /// Asks for a UMM package zip and checks it. Returns the zip and the loader
+    /// version it holds; explains what is wrong and returns null when the zip is
+    /// not a full package, or nothing was picked.
+    /// </summary>
+    private async Task<(string Zip, string Version)?> PickLoaderZipAsync()
+    {
+        var zip = await _dialogService.OpenFileAsync(
+            L("dialog.import_umm_title"), L("file.filter.umm_package"), ["zip"]);
+        if (zip == null)
+        {
+            _logger.LogInformation("Manual UMM package selection cancelled");
+            return null;
+        }
+
+        var check = _loaderService.CheckPackage(zip);
+        if (check.IsValid) return (zip, check.Version!);
+
+        _logger.LogWarning("UMM package {Path} rejected: {Problem} {Missing}",
+            zip, check.Problem, string.Join(", ", check.MissingFiles));
+        var separator = Environment.NewLine + Environment.NewLine;
+        var message = check.Problem switch
+        {
+            UmmPackageProblem.MissingFiles => L("loader.zip.missing_files",
+                string.Join(Environment.NewLine, check.MissingFiles.Select(f => "• " + f.Replace('\\', '/'))), separator),
+            UmmPackageProblem.TooOld => L("loader.zip.too_old",
+                check.Version, UmmReleaseFeedService.MinimumLoaderVersion),
+            UmmPackageProblem.NoLoaderAssembly => L("loader.zip.no_loader"),
+            _ => L("loader.zip.unreadable")
+        };
+        await _dialogService.ShowMessageAsync(L("dialog.import_umm_title"), message);
+        return null;
+    }
+
+    private async Task<bool> ConfirmLoaderRollbackAsync(string version)
+    {
+        var installed = _loaderStatus?.InstalledVersion ?? "?";
+        var confirmed = await _dialogService.ConfirmAsync(L("loader.rollback_confirm.title"),
+            L("loader.rollback_confirm.message", installed, version));
+        if (!confirmed)
+            _logger.LogInformation("UMM rollback from {Installed} to {Version} cancelled", installed, version);
+        return confirmed;
+    }
+
+    /// <summary>
+    /// The method dropdown must take effect immediately: apply and persist it
+    /// before installing, so the install and the stored setting can never
+    /// diverge (Apply() only runs when the dialog is saved).
+    /// </summary>
+    private async Task SaveLoaderMethodAsync()
+    {
+        _settings.Settings.UmmLoaderMethod = LoaderMethod;
+        await _settings.SaveAsync();
+    }
+
+    private async Task ShowLoaderResultAsync(bool ok)
+    {
         RefreshLoaderState();
-        await _dialogService.ShowMessageAsync(
-            L("settings.section.loader"),
-            ok
-                ? L("status.loader_installed",
-                    _loaderStatus?.InstalledVersion ?? "?", MethodLabel(_loaderStatus))
-                : L("status.loader_install_failed"));
+        if (ok)
+            await _dialogService.ShowMessageAsync(L("settings.section.loader"),
+                L("status.loader_installed", _loaderStatus?.InstalledVersion ?? "?", MethodLabel(_loaderStatus)));
+        else
+            await _dialogService.ShowErrorAsync(L("settings.section.loader"), L("status.loader_install_failed"));
     }
 
     [RelayCommand]
@@ -279,9 +397,10 @@ public partial class SettingsViewModel : ViewModelBase
 
         var ok = await _loaderService.UninstallAsync(GamePath);
         RefreshLoaderState();
-        await _dialogService.ShowMessageAsync(
-            L("settings.section.loader"),
-            L(ok ? "status.loader_uninstalled" : "status.loader_install_failed"));
+        if (ok)
+            await _dialogService.ShowMessageAsync(L("settings.section.loader"), L("status.loader_uninstalled"));
+        else
+            await _dialogService.ShowErrorAsync(L("settings.section.loader"), L("status.loader_install_failed"));
     }
 
     // ── Mono runtime ───────────────────────────────────────────
@@ -399,11 +518,10 @@ public partial class SettingsViewModel : ViewModelBase
 
         var ok = await _runtimeService.InstallPatchAsync(GamePath, channel);
         RefreshRuntimeState();
-        await _dialogService.ShowMessageAsync(
-            L("settings.section.runtime"),
-            ok
-                ? L("status.runtime_installed", label)
-                : L("status.runtime_install_failed"));
+        if (ok)
+            await _dialogService.ShowMessageAsync(L("settings.section.runtime"), L("status.runtime_installed", label));
+        else
+            await _dialogService.ShowErrorAsync(L("settings.section.runtime"), L("status.runtime_install_failed"));
     }
 
     [RelayCommand]

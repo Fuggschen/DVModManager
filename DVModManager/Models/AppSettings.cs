@@ -34,6 +34,15 @@ public class AppSettings : PublicSettings
     /// </summary>
     public string UmmLoaderMethod { get; set; } = DefaultUmmLoaderMethod;
 
+    /// <summary>Where UMM is installed from: "Official" or "Alternative" (see <see cref="Models.UmmSource"/>).</summary>
+    public string UmmSource { get; set; } = nameof(Models.UmmSource.Official);
+
+    /// <summary><see cref="UmmSource"/> as the enum; unknown values fall back to Official.</summary>
+    public static Models.UmmSource ParseUmmSource(string? value) =>
+        Enum.TryParse<Models.UmmSource>(value, out var source) && Enum.IsDefined(source)
+            ? source
+            : Models.UmmSource.Official;
+
     /// <summary>Patched Mono runtime build to install: "Standard" or "Debug".</summary>
     public string MonoRuntimeChannel { get; set; } = nameof(Models.MonoRuntimeChannel.Standard);
 

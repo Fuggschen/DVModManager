@@ -23,7 +23,6 @@ public class UmmPayloadService : IUmmPayloadService
     public static readonly IReadOnlyList<string> RequiredFiles =
     [
         "UnityModManager.dll",
-        "UnityModManager.xml",
         "0Harmony.dll",
         "dnlib.dll",
         "System.Xml.dll",
@@ -32,13 +31,23 @@ public class UmmPayloadService : IUmmPayloadService
         Path.Combine("Harmony", "1.2", "0Harmony-1.2.dll")
     ];
 
+    /// <summary>
+    /// UMM's XML documentation. Installed when the package has it; UMM's NuGet
+    /// packages before 0.33 do not, and the loader runs without it.
+    /// </summary>
+    public const string LoaderDocFile = "UnityModManager.xml";
+
     /// <summary>Known extra files worth extracting when present.</summary>
     public static readonly IReadOnlyList<string> OptionalFiles =
     [
+        LoaderDocFile,
         "winhttp_x64.dll",
         "winhttp_x86.dll",
         "UnityModManagerConfig.xml"
     ];
+
+    /// <summary>Files copied into the game's loader folder.</summary>
+    public static readonly IReadOnlyList<string> LibraryFiles = [.. RequiredFiles, LoaderDocFile];
 
     private const string LoaderAssemblyName = "UnityModManager";
     private const string ManagerConfigFileName = "UnityModManagerConfig.xml";
@@ -59,22 +68,32 @@ public class UmmPayloadService : IUmmPayloadService
 
     private string CacheRoot => Path.Combine(_settings.Settings.DownloadsPath, "umm");
 
-    public async Task<UmmPayloadInfo?> GetPayloadAsync(
-        IProgress<double>? progress = null, CancellationToken ct = default)
+    public async Task<UmmPayloadInfo?> GetPayloadAsync(string? version = null,
+        UmmSource source = UmmSource.Official, IProgress<double>? progress = null, CancellationToken ct = default)
     {
-        var candidates = await _feed.GetCandidatesAsync(ct);
+        if (version != null)
+        {
+            var cachedPayload = TryLoadCached(version, source);
+            if (cachedPayload != null) return cachedPayload;
+        }
+
+        var candidates = (await _feed.GetCandidatesAsync(source, ct))
+            .Where(c => version == null || SameVersion(c.Version, version))
+            .ToList();
 
         foreach (var candidate in candidates)
         {
-            var payload = TryLoadCached(candidate.Version);
+            var payload = TryLoadCached(candidate.Version, source);
             if (payload != null) return payload;
 
             try
             {
-                var zipPath = await DownloadAsync(candidate, progress, ct);
+                var zipPath = source == UmmSource.Alternative
+                    ? await AssembleFromNuGetAsync(candidate.Version, progress, ct)
+                    : await DownloadAsync(candidate, progress, ct);
                 try
                 {
-                    payload = ValidateAndExtract(zipPath, candidate.Version);
+                    payload = ValidateAndExtract(zipPath, candidate.Version, source);
                     if (payload != null) return payload;
                     _logger.LogWarning(
                         "UMM package {Version} from {Url} failed validation — trying next candidate",
@@ -93,9 +112,16 @@ public class UmmPayloadService : IUmmPayloadService
             }
         }
 
+        // A chosen version is never swapped for another one.
+        if (version != null)
+        {
+            _logger.LogWarning("UMM {Version} is neither in the feeds nor cached", version);
+            return null;
+        }
+
         // Offline / broken feeds: fall back to any cached payload so installs
         // stay possible without network.
-        var fallback = FindNewestCachedPayload();
+        var fallback = FindNewestCachedPayload(source);
         if (fallback != null)
         {
             _logger.LogWarning("All UMM feeds failed — falling back to cached payload {Version}", fallback.Version);
@@ -111,34 +137,65 @@ public class UmmPayloadService : IUmmPayloadService
             _logger.LogWarning("UMM package {Path} does not exist", zipPath);
             return null;
         }
-        return ValidateAndExtract(zipPath, version: null);
+        return ValidateAndExtract(zipPath, feedVersion: null, UmmSource.Official);
     }
 
-    //  Cache 
-
-    private string GetPayloadDirectory(string version) =>
-        Path.Combine(CacheRoot, "payload", SanitizeVersion(version));
-
-    private UmmPayloadInfo? TryLoadCached(string version)
+    public UmmPackageCheck CheckPackage(string zipPath)
     {
-        var dir = GetPayloadDirectory(version);
-        return Directory.Exists(dir) && File.Exists(Path.Combine(dir, "UnityModManager.dll"))
-            ? DescribePayload(dir, version)
-            : null;
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            return CheckArchive(archive, out _);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "UMM package {Path} could not be read", zipPath);
+            return new UmmPackageCheck(UmmPackageProblem.Unreadable, null, []);
+        }
     }
 
-    private UmmPayloadInfo? FindNewestCachedPayload()
+    private static bool SameVersion(string a, string b) =>
+        UmmReleaseFeedService.ParseVersionOrNull(a) is { } va && va == UmmReleaseFeedService.ParseVersionOrNull(b);
+
+    //  Cache
+
+    // Packages assembled from NuGet are kept apart from UMM's own, so choosing
+    // one source never installs a package that came from the other.
+    private string GetPayloadRoot(UmmSource source) =>
+        Path.Combine(CacheRoot, source == UmmSource.Alternative ? "payload-nuget" : "payload");
+
+    private string GetPayloadDirectory(string version, UmmSource source) =>
+        Path.Combine(GetPayloadRoot(source), SanitizeVersion(version));
+
+    private UmmPayloadInfo? TryLoadCached(string version, UmmSource source)
     {
-        var payloadRoot = Path.Combine(CacheRoot, "payload");
+        var dir = GetPayloadDirectory(version, source);
+        if (!Directory.Exists(dir)) return null;
+
+        // Older builds named the folder after the feed label, which can differ
+        // from the package. Only a folder whose DLL matches counts.
+        var actual = ReadCachedVersion(dir);
+        if (actual == null) return null;
+        if (!SameVersion(actual, version))
+        {
+            _logger.LogWarning("Cached UMM folder {Folder} holds {Actual}, ignoring it", dir, actual);
+            return null;
+        }
+        return DescribePayload(dir, actual);
+    }
+
+    private UmmPayloadInfo? FindNewestCachedPayload(UmmSource source)
+    {
+        var payloadRoot = GetPayloadRoot(source);
         if (!Directory.Exists(payloadRoot)) return null;
 
         UmmPayloadInfo? best = null;
         Version? bestVersion = null;
         foreach (var dir in Directory.GetDirectories(payloadRoot))
         {
-            if (!File.Exists(Path.Combine(dir, "UnityModManager.dll"))) continue;
-            var version = Path.GetFileName(dir);
-            var parsed = UmmReleaseFeedService.ParseVersionOrNull(version) ?? new Version(0, 0);
+            var version = ReadCachedVersion(dir);
+            var parsed = UmmReleaseFeedService.ParseVersionOrNull(version);
+            if (version == null || parsed == null) continue;
             if (best == null || parsed > bestVersion)
             {
                 best = DescribePayload(dir, version);
@@ -146,6 +203,24 @@ public class UmmPayloadService : IUmmPayloadService
             }
         }
         return best;
+    }
+
+    /// <summary>Version of the <c>UnityModManager.dll</c> in a cache folder, or null when there is none.</summary>
+    private static string? ReadCachedVersion(string dir)
+    {
+        var dll = Path.Combine(dir, "UnityModManager.dll");
+        if (!File.Exists(dll)) return null;
+        try
+        {
+            return TryReadAssemblyIdentity(File.ReadAllBytes(dll), out var name, out var version)
+                   && string.Equals(name, LoaderAssemblyName, StringComparison.OrdinalIgnoreCase)
+                ? version
+                : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     //  Download 
@@ -180,73 +255,244 @@ public class UmmPayloadService : IUmmPayloadService
         return zipPath;
     }
 
-    //  Validate & extract 
+    //  Alternative source: NuGet + GitHub
+
+    /// <summary>
+    /// Files UMM's build copies from the <c>lib</c> folder of its repository,
+    /// as (path in the package, path in the repository).
+    /// </summary>
+    public static readonly IReadOnlyList<(string PackagePath, string RepoPath)> RepositoryLibFiles =
+    [
+        ("System.Xml.dll", "lib/System.Xml.dll"),
+        ("Harmony/2.2/0Harmony.dll", "lib/Harmony/2.2/0Harmony.dll"),
+        ("Harmony/1.2/0Harmony12.dll", "lib/Harmony/1.2/0Harmony12.dll"),
+        ("Harmony/1.2/0Harmony-1.2.dll", "lib/Harmony/1.2/0Harmony-1.2.dll"),
+        ("winhttp_x64.dll", "lib/winhttp_x64.dll"),
+        ("winhttp_x86.dll", "lib/winhttp_x86.dll")
+    ];
+
+    /// <summary>
+    /// Harmony builds to take, best first. UMM's own package ships the net48
+    /// build of Lib.Harmony next to the loader.
+    /// </summary>
+    private static readonly string[] HarmonyFrameworks = ["net48", "net472", "net45", "net35"];
+
+    /// <summary>
+    /// Puts a UMM package together the way UMM's build does: the loader from
+    /// its NuGet package, Harmony and dnlib from the NuGet versions it names,
+    /// and the remaining files from the <c>lib</c> folder of UMM's repository.
+    /// Returns the path of the zip it wrote.
+    /// </summary>
+    private async Task<string> AssembleFromNuGetAsync(string version, IProgress<double>? progress, CancellationToken ct)
+    {
+        var http = _httpFactory.CreateClient("github");
+        var id = UmmReleaseFeedService.NuGetPackageId;
+        var nuspec = await http.GetStringAsync(NuGetFileUrl(id, version, $"{id}.nuspec"), ct);
+        var dependencies = ParseNuSpecDependencies(nuspec);
+        var harmonyVersion = dependencies.GetValueOrDefault("Lib.Harmony")
+            ?? throw new InvalidDataException($"UMM {version} on NuGet names no Harmony version");
+        var dnlibVersion = dependencies.GetValueOrDefault("dnlib")
+            ?? throw new InvalidDataException($"UMM {version} on NuGet names no dnlib version");
+        _logger.LogInformation("Assembling UMM {Version} from NuGet with Harmony {Harmony} and dnlib {Dnlib}",
+            version, harmonyVersion, dnlibVersion);
+
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var steps = 3 + RepositoryLibFiles.Count;
+        var done = 0;
+        void Step() => progress?.Report((double)++done / steps);
+
+        using (var umm = await OpenNuGetPackageAsync(http, id, version, ct))
+        {
+            files["UnityModManager.dll"] = ReadEntry(umm, "lib/net35/UnityModManager.dll")
+                ?? throw new InvalidDataException($"UMM {version} on NuGet holds no lib/net35/UnityModManager.dll");
+            if (ReadEntry(umm, "lib/net35/UnityModManager.xml") is { } doc)
+                files[LoaderDocFile] = doc;
+        }
+        Step();
+
+        using (var harmony = await OpenNuGetPackageAsync(http, "lib.harmony", harmonyVersion, ct))
+        {
+            files["0Harmony.dll"] = HarmonyFrameworks
+                .Select(tfm => ReadEntry(harmony, $"lib/{tfm}/0Harmony.dll"))
+                .FirstOrDefault(bytes => bytes != null)
+                ?? throw new InvalidDataException($"Lib.Harmony {harmonyVersion} holds no .NET Framework build");
+        }
+        Step();
+
+        using (var dnlib = await OpenNuGetPackageAsync(http, "dnlib", dnlibVersion, ct))
+        {
+            files["dnlib.dll"] = ReadEntry(dnlib, "lib/net35/dnlib.dll")
+                ?? throw new InvalidDataException($"dnlib {dnlibVersion} holds no lib/net35/dnlib.dll");
+        }
+        Step();
+
+        foreach (var (packagePath, repoPath) in RepositoryLibFiles)
+        {
+            files[packagePath] = await http.GetByteArrayAsync(UmmReleaseFeedService.RawBase + repoPath, ct);
+            Step();
+        }
+
+        Directory.CreateDirectory(CacheRoot);
+        var zipPath = Path.Combine(CacheRoot, $"umm-nuget-{SanitizeVersion(version)}.zip");
+        await using (var stream = File.Create(zipPath))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            foreach (var (path, bytes) in files)
+            {
+                await using var entry = zip.CreateEntry(path).Open();
+                await entry.WriteAsync(bytes, ct);
+            }
+        }
+        return zipPath;
+    }
+
+    public static string NuGetFileUrl(string packageId, string version, string fileName) =>
+        $"{UmmReleaseFeedService.NuGetBase}{packageId.ToLowerInvariant()}/{version.ToLowerInvariant()}/{fileName.ToLowerInvariant()}";
+
+    public static string NuGetPackageUrl(string packageId, string version) =>
+        NuGetFileUrl(packageId, version, $"{packageId}.{version}.nupkg");
+
+    private static async Task<ZipArchive> OpenNuGetPackageAsync(HttpClient http, string packageId, string version,
+        CancellationToken ct)
+    {
+        var bytes = await http.GetByteArrayAsync(NuGetPackageUrl(packageId, version), ct);
+        return new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+    }
+
+    private static byte[]? ReadEntry(ZipArchive archive, string path)
+    {
+        var entry = archive.Entries.FirstOrDefault(e =>
+            string.Equals(Normalize(e.FullName), path, StringComparison.OrdinalIgnoreCase));
+        if (entry == null) return null;
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// The .NET Framework dependencies of a nuspec, mapped to the lowest version
+    /// each allows: "2.4.3" and "[2.4.3, )" both give 2.4.3, the version UMM was
+    /// built against.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> ParseNuSpecDependencies(string nuspec)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var doc = System.Xml.Linq.XDocument.Parse(nuspec);
+        var groups = doc.Descendants().Where(e => e.Name.LocalName == "group").ToList();
+        var group = groups.FirstOrDefault(g =>
+                        ((string?)g.Attribute("targetFramework"))?.StartsWith(".NETFramework", StringComparison.OrdinalIgnoreCase) == true)
+                    ?? groups.FirstOrDefault();
+        var dependencies = group?.Elements().Where(e => e.Name.LocalName == "dependency")
+                           ?? doc.Descendants().Where(e => e.Name.LocalName == "dependency");
+        foreach (var dependency in dependencies)
+        {
+            var id = (string?)dependency.Attribute("id");
+            var range = (string?)dependency.Attribute("version");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(range)) continue;
+            var lowest = range.Trim('[', '(', ']', ')', ' ').Split(',')[0].Trim();
+            if (lowest.Length > 0) result[id] = lowest;
+        }
+        return result;
+    }
+
+    //  Validate & extract
 
     /// <summary>
     /// Validates the zip against the expected UMM package manifest and extracts
-    /// it to the cache. <paramref name="version"/> is the feed version, or null
-    /// for manual imports (version is then read from UnityModManager.dll).
+    /// it to the cache, under the version read from UnityModManager.dll.
+    /// <paramref name="feedVersion"/> is the version the feed claims, or null
+    /// for manual imports; a mismatch is logged, the DLL wins.
     /// </summary>
-    private UmmPayloadInfo? ValidateAndExtract(string zipPath, string? version)
+    private UmmPayloadInfo? ValidateAndExtract(string zipPath, string? feedVersion, UmmSource source)
     {
-        var wanted = RequiredFiles.Concat(OptionalFiles).ToList();
-
         try
         {
-            Dictionary<string, ZipArchiveEntry> resolved;
-            using (var archive = ZipFile.OpenRead(zipPath))
+            using var archive = ZipFile.OpenRead(zipPath);
+            var check = CheckArchive(archive, out var resolved);
+            switch (check.Problem)
             {
-                resolved = ResolveEntries(archive, wanted);
-                var missing = RequiredFiles.Where(f => !resolved.ContainsKey(Normalize(f))).ToList();
-                if (missing.Count > 0)
-                {
+                case UmmPackageProblem.NoLoaderAssembly:
+                    _logger.LogWarning("UMM package {Path} does not contain a real UnityModManager assembly", zipPath);
+                    return null;
+                case UmmPackageProblem.MissingFiles:
                     _logger.LogWarning(
                         "UMM package {Path} is not a full loader package — missing: {Missing}",
-                        zipPath, string.Join(", ", missing));
+                        zipPath, string.Join(", ", check.MissingFiles));
                     return null;
-                }
-
-                // Inspect the loader assembly without executing it.
-                using (var stream = resolved[Normalize("UnityModManager.dll")].Open())
-                using (var ms = new MemoryStream())
-                {
-                    stream.CopyTo(ms);
-                    if (!TryReadAssemblyIdentity(ms.ToArray(), out var asmName, out var asmVersion)
-                        || !string.Equals(asmName, LoaderAssemblyName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        _logger.LogWarning(
-                            "UMM package {Path} does not contain a real UnityModManager assembly (got '{Name}')",
-                            zipPath, asmName ?? "<none>");
-                        return null;
-                    }
-                    version ??= asmVersion;
-                }
-
-                if (version == null)
-                {
-                    _logger.LogWarning("UMM package {Path}: could not determine loader version", zipPath);
+                case UmmPackageProblem.TooOld:
+                    _logger.LogWarning("UMM package {Path} holds {Version}, older than the minimum {Minimum}",
+                        zipPath, check.Version, UmmReleaseFeedService.MinimumLoaderVersion);
                     return null;
-                }
-
-                var targetDir = GetPayloadDirectory(version);
-                if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
-                Directory.CreateDirectory(targetDir);
-
-                foreach (var (rel, entry) in resolved)
-                {
-                    var dest = Path.Combine(targetDir, rel.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    ZipExtraction.ExtractEntry(entry, dest);
-                }
-
-                return DescribePayload(targetDir, version);
             }
+
+            var version = check.Version!;
+            if (feedVersion != null && !SameVersion(feedVersion, version))
+                _logger.LogWarning("The UMM feed says {FeedVersion}, but its package holds {Version}",
+                    feedVersion, version);
+
+            var targetDir = GetPayloadDirectory(version, source);
+            if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+            Directory.CreateDirectory(targetDir);
+
+            foreach (var (rel, entry) in resolved)
+            {
+                var dest = Path.Combine(targetDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                ZipExtraction.ExtractEntry(entry, dest);
+            }
+
+            return DescribePayload(targetDir, version);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to validate/extract UMM package {Path}", zipPath);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Finds the loader folder inside the zip, wherever it sits: the folder of
+    /// the first <c>UnityModManager.dll</c> that really is UMM's assembly. The
+    /// required files must all be in that folder, so a zip holding several
+    /// copies can never mix files from different ones.
+    /// </summary>
+    private static UmmPackageCheck CheckArchive(ZipArchive archive, out Dictionary<string, ZipArchiveEntry> resolved)
+    {
+        resolved = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+
+        var loaders = archive.Entries
+            .Where(e => string.Equals(e.Name, "UnityModManager.dll", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => Normalize(e.FullName).Length);
+        string? root = null;
+        string? version = null;
+        foreach (var loader in loaders)
+        {
+            using var stream = loader.Open();
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            if (TryReadAssemblyIdentity(ms.ToArray(), out var name, out var asmVersion)
+                && string.Equals(name, LoaderAssemblyName, StringComparison.OrdinalIgnoreCase))
+            {
+                var path = Normalize(loader.FullName);
+                root = path[..^loader.Name.Length];
+                version = asmVersion;
+                break;
+            }
+        }
+        if (root == null || version == null)
+            return new UmmPackageCheck(UmmPackageProblem.NoLoaderAssembly, null, []);
+
+        var found = ResolveEntries(archive, root);
+        resolved = found;
+        var missing = RequiredFiles.Where(f => !found.ContainsKey(Normalize(f))).ToList();
+        if (missing.Count > 0)
+            return new UmmPackageCheck(UmmPackageProblem.MissingFiles, version, missing);
+
+        if (UmmReleaseFeedService.ParseVersionOrNull(version) < UmmReleaseFeedService.MinimumLoaderVersion)
+            return new UmmPackageCheck(UmmPackageProblem.TooOld, version, []);
+
+        return new UmmPackageCheck(UmmPackageProblem.None, version, []);
     }
 
     private UmmPayloadInfo DescribePayload(string dir, string version)
@@ -278,12 +524,12 @@ public class UmmPayloadService : IUmmPayloadService
     }
 
     /// <summary>
-    /// Maps each expected relative path to a zip entry: exact match first,
-    /// otherwise the shortest entry whose path ends with "/expected" (handles
-    /// packages nested under a root folder).
+    /// Maps each expected relative path to a zip entry below <paramref name="root"/>
+    /// (the loader folder, "" or ending in "/"). Optional files outside it, such
+    /// as a config next to UMM's installer exe, are taken from the shortest path
+    /// that ends with their name.
     /// </summary>
-    internal static Dictionary<string, ZipArchiveEntry> ResolveEntries(
-        ZipArchive archive, IEnumerable<string> wanted)
+    private static Dictionary<string, ZipArchiveEntry> ResolveEntries(ZipArchive archive, string root)
     {
         var entries = archive.Entries
             .Where(e => !string.IsNullOrEmpty(e.Name)) // skip directory entries
@@ -291,21 +537,21 @@ public class UmmPayloadService : IUmmPayloadService
             .ToList();
 
         var resolved = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var target in wanted)
+        foreach (var target in RequiredFiles.Concat(OptionalFiles))
         {
             var key = Normalize(target);
             if (resolved.ContainsKey(key)) continue;
 
-            var exact = entries.FirstOrDefault(x => string.Equals(x.Path, key, StringComparison.OrdinalIgnoreCase));
+            var exact = entries.FirstOrDefault(x => string.Equals(x.Path, root + key, StringComparison.OrdinalIgnoreCase));
             if (exact.Entry != null)
             {
                 resolved[key] = exact.Entry;
                 continue;
             }
+            if (!OptionalFiles.Contains(target)) continue;
 
-            var suffix = "/" + key;
             var match = entries
-                .Where(x => x.Path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                .Where(x => x.Path.EndsWith("/" + key, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(x => x.Path.Length)
                 .FirstOrDefault();
             if (match.Entry != null)

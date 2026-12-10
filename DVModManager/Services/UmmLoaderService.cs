@@ -99,17 +99,23 @@ public class UmmLoaderService : IUmmLoaderService
         };
     }
 
-    public async Task<bool> InstallAsync(string gamePath,
+    public async Task<bool> InstallAsync(string gamePath, string? version = null, UmmSource source = UmmSource.Official,
         IProgress<double>? progress = null, CancellationToken ct = default)
     {
-        var payload = await _payloads.GetPayloadAsync(progress, ct);
+        var payload = await _payloads.GetPayloadAsync(version, source, progress, ct);
         if (payload == null)
         {
             _logger.LogError("No UMM payload available — cannot install the loader");
             return false;
         }
+
+        var installed = UmmReleaseFeedService.ParseVersionOrNull(GetStatus(gamePath).InstalledVersion);
+        if (installed != null && UmmReleaseFeedService.ParseVersionOrNull(payload.Version) < installed)
+            _logger.LogInformation("Rolling UMM back from {Installed} to {Version}", installed, payload.Version);
         return InstallPayload(payload, gamePath, ConfiguredMethod);
     }
+
+    public UmmPackageCheck CheckPackage(string zipPath) => _payloads.CheckPackage(zipPath);
 
     public Task<bool> InstallFromZipAsync(string zipPath, string gamePath, CancellationToken ct = default)
     {
@@ -220,7 +226,7 @@ public class UmmLoaderService : IUmmLoaderService
         var managerPath = GetManagerPath(gamePath);
         Directory.CreateDirectory(managerPath);
 
-        foreach (var rel in UmmPayloadService.RequiredFiles)
+        foreach (var rel in UmmPayloadService.LibraryFiles)
         {
             if (rel == "System.Xml.dll"
                 && File.Exists(Path.Combine(GetManagedPath(gamePath), "System.Xml.dll")))
@@ -229,7 +235,8 @@ public class UmmLoaderService : IUmmLoaderService
             var src = Path.Combine(payload.Directory, rel.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(src))
             {
-                _logger.LogWarning("Payload is missing {File}", rel);
+                if (rel != UmmPayloadService.LoaderDocFile)
+                    _logger.LogWarning("Payload is missing {File}", rel);
                 continue;
             }
             var dest = Path.Combine(managerPath, rel.Replace('/', Path.DirectorySeparatorChar));
@@ -245,7 +252,7 @@ public class UmmLoaderService : IUmmLoaderService
         var managerPath = GetManagerPath(gamePath);
         if (!Directory.Exists(managerPath)) return;
 
-        foreach (var rel in UmmPayloadService.RequiredFiles)
+        foreach (var rel in UmmPayloadService.LibraryFiles)
         {
             var path = Path.Combine(managerPath, rel.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(path)) File.Delete(path);
