@@ -14,19 +14,24 @@ public class ServerModRowViewModel
     public string Version { get; }
     public string StateText { get; }
 
-    public bool IsReady => State == ServerModState.Ready;
+    public bool IsReady => State is ServerModState.Ready or ServerModState.Kept;
     public bool IsChange => State is ServerModState.OtherVersion or ServerModState.Download;
     public bool IsMissing => State == ServerModState.NoAutoDownload;
+    public bool IsClientOnly => Status.Compatibility == MultiplayerCompatibility.Client;
+    public bool IsHostOnly => Status.Compatibility == MultiplayerCompatibility.Host;
 
     public ServerModRowViewModel(ServerModStatus status, ILocalizationService loc)
     {
         Status = status;
-        Version = status.RequiredVersion ?? loc.GetString("server.mod.any_version");
+        Version = status.State == ServerModState.Kept
+            ? status.InstalledVersion ?? ""
+            : status.RequiredVersion ?? loc.GetString("server.mod.any_version");
         StateText = status.State switch
         {
             ServerModState.Ready => loc.GetString("server.mod.ready"),
             ServerModState.OtherVersion => loc.GetString("server.mod.other_version", status.InstalledVersion),
             ServerModState.Download => loc.GetString("server.mod.download"),
+            ServerModState.Kept => loc.GetString("server.mod.kept"),
             _ => loc.GetString("server.mod.no_auto_download")
         };
     }

@@ -87,6 +87,14 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     /// <summary>True when the mod is in the active folder but disabled in the in-game UMM window.</summary>
     public bool ShowUmmDisabledBadge => IsActive && !UmmEnabled && !IsMissing;
 
+    /// <summary>How the Multiplayer mod treats this mod; null hides the badges (Multiplayer not installed).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsClientOnly), nameof(IsHostOnly))]
+    private MultiplayerCompatibility? _multiplayerSide;
+
+    public bool IsClientOnly => MultiplayerSide == MultiplayerCompatibility.Client;
+    public bool IsHostOnly => MultiplayerSide == MultiplayerCompatibility.Host;
+
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(ShowUmmDisabledBadge));
 
     /// <summary>Set by ApplyGroupedFilters to indicate which group this item belongs to.</summary>

@@ -25,9 +25,19 @@ public class ServerProfileTests
         MultiplayerCompatibility = compatibility
     };
 
+    // Stands in for the list read from the installed Multiplayer.dll
+    private static readonly Dictionary<string, MultiplayerCompatibility> MultiplayerList = new()
+    {
+        ["Multiplayer"] = MultiplayerCompatibility.All,
+        ["BookletOrganizer"] = MultiplayerCompatibility.Host,
+        ["RuntimeUnityEditor"] = MultiplayerCompatibility.Client,
+    };
+
     private ServerProfile Build(MultiplayerServer server, IReadOnlyList<ModInfo>? installed = null,
-        IReadOnlyList<ModProfile>? saved = null) =>
-        _service.BuildServerProfile("MP: Freight Club", server, installed ?? [], saved ?? []);
+        IReadOnlyList<ModProfile>? saved = null,
+        IReadOnlyDictionary<string, MultiplayerCompatibility>? list = null, bool withoutList = false) =>
+        _service.BuildServerProfile("MP: Freight Club", server, installed ?? [], saved ?? [],
+            withoutList ? null : list ?? MultiplayerList);
 
     private static ProfileModEntry Entry(ServerProfile result, string id) =>
         Assert.Single(result.Profile.Mods, e => e.ModId == id);
@@ -198,7 +208,28 @@ public class ServerProfileTests
         Assert.Equal("", companion.Version);
         Assert.True(Entry(result, "BookletOrganizer").IsActive);
         Assert.DoesNotContain(result.Profile.Mods, e => e.ModId == "RuntimeUnityEditor");
-        Assert.DoesNotContain(result.Mods, s => s.ModId == "DVModProfiles");
+
+        // Listed after the server's mods, marked with their side
+        var kept = Status(result, "DVModProfiles");
+        Assert.Equal(ServerModState.Kept, kept.State);
+        Assert.Equal("1.2.0", kept.InstalledVersion);
+        Assert.Equal(MultiplayerCompatibility.Client, kept.Compatibility);
+        Assert.Equal(MultiplayerCompatibility.Host, Status(result, "BookletOrganizer").Compatibility);
+        Assert.DoesNotContain(result.Mods, s => s.ModId == "RuntimeUnityEditor");
+    }
+
+    [Fact]
+    public void WithoutTheMultiplayerList_OnlyInfoJsonValuesCount_AndNoSideIsShown()
+    {
+        var result = Build(Server(),
+        [
+            Installed("DVModProfiles", "1.2.0", compatibility: "Client"),
+            Installed("BookletOrganizer", "1.0.0")
+        ], withoutList: true);
+
+        Assert.True(Entry(result, "DVModProfiles").IsActive);
+        Assert.Equal(MultiplayerCompatibility.Undefined, Status(result, "DVModProfiles").Compatibility);
+        Assert.DoesNotContain(result.Profile.Mods, e => e.ModId == "BookletOrganizer");
     }
 
     [Fact]

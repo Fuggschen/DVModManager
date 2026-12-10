@@ -198,7 +198,7 @@
                                 Classes.dropTarget="{Binding IsDropTarget}"
                                 CornerRadius="4"
                                 Margin="0,2">
-                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto">
+                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto">
 
                                 <!-- Group indent indicator -->
                                 <Border Grid.Column="0"
@@ -234,8 +234,32 @@
                                     </StackPanel>
                                 </StackPanel>
 
+                                <!-- Multiplayer side badge -->
+                                <Panel Grid.Column="3" Margin="0,0,4,0" VerticalAlignment="Center">
+                                    <Border Background="#94e2d5"
+                                            CornerRadius="3"
+                                            Padding="4,1"
+                                            ToolTip.Tip="{conv:Localize tooltip.mp_client}"
+                                            IsVisible="{Binding IsClientOnly}">
+                                        <TextBlock Text="{conv:Localize badge.mp_client}"
+                                                   FontSize="9"
+                                                   FontWeight="Bold"
+                                                   Foreground="#1e1e2e" />
+                                    </Border>
+                                    <Border Background="#cba6f7"
+                                            CornerRadius="3"
+                                            Padding="4,1"
+                                            ToolTip.Tip="{conv:Localize tooltip.mp_host}"
+                                            IsVisible="{Binding IsHostOnly}">
+                                        <TextBlock Text="{conv:Localize badge.mp_host}"
+                                                   FontSize="9"
+                                                   FontWeight="Bold"
+                                                   Foreground="#1e1e2e" />
+                                    </Border>
+                                </Panel>
+
                                 <!-- In-game (UMM) disabled badge -->
-                                <Border Grid.Column="3"
+                                <Border Grid.Column="4"
                                         Background="#7f8c8d"
                                         CornerRadius="3"
                                         Padding="4,1"
@@ -250,7 +274,7 @@
                                 </Border>
 
                                 <!-- Update badge -->
-                                <Border Grid.Column="4"
+                                <Border Grid.Column="5"
                                         Background="#f39c12"
                                         CornerRadius="3"
                                         Padding="4,1"
@@ -263,7 +287,7 @@
                                 </Border>
 
                                 <!-- Checkbox for multi-select (right edge) -->
-                                <CheckBox Grid.Column="5"
+                                <CheckBox Grid.Column="6"
                                           IsChecked="{Binding IsChecked}"
                                           VerticalAlignment="Center"
                                           Margin="8,0,0,0" />

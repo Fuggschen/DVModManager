@@ -132,8 +132,11 @@ public class ServerBrowserViewModelTests : IDisposable
         vm.SelectedServer = vm.Servers[0];
 
         Assert.True(vm.HasSelection);
-        Assert.Equal(["Multiplayer", "DoubleTrack", "PassengerJobs", "DVCarChanger"],
+        Assert.Equal(["Multiplayer", "DoubleTrack", "PassengerJobs", "DVCarChanger", "DVModProfiles"],
             vm.SelectedServerMods.Select(m => m.ModId));
+        // No Multiplayer.dll in this test, so no side badge
+        Assert.False(vm.SelectedServerMods[4].IsClientOnly);
+        Assert.Equal(_loc.GetString("server.mod.kept"), vm.SelectedServerMods[4].StateText);
         Assert.Equal(ServerModState.OtherVersion, vm.SelectedServerMods[1].State);
         Assert.Equal(_loc.GetString("server.summary", 1, 2, 1, 1), vm.Summary);
         Assert.Equal(_loc.GetString("server.profile_name", "Club"), vm.SelectedServerProfile!.Profile.Name);

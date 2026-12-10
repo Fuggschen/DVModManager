@@ -197,11 +197,36 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:ServerModRowViewModel">
                                         <Grid ColumnDefinitions="*,110,220" Margin="0,3">
-                                            <TextBlock Text="{Binding DisplayName}"
-                                                       ToolTip.Tip="{Binding ModId}"
-                                                       Foreground="#cdd6f4"
-                                                       FontSize="12"
-                                                       TextTrimming="CharacterEllipsis" />
+                                            <Grid ColumnDefinitions="Auto,*">
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           ToolTip.Tip="{Binding ModId}"
+                                                           Foreground="#cdd6f4"
+                                                           FontSize="12"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Panel Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                       HorizontalAlignment="Left">
+                                                    <Border Background="#94e2d5"
+                                                            CornerRadius="3"
+                                                            Padding="4,0"
+                                                            ToolTip.Tip="{conv:Localize tooltip.mp_client}"
+                                                            IsVisible="{Binding IsClientOnly}">
+                                                        <TextBlock Text="{conv:Localize badge.mp_client}"
+                                                                   FontSize="9"
+                                                                   FontWeight="Bold"
+                                                                   Foreground="#1e1e2e" />
+                                                    </Border>
+                                                    <Border Background="#cba6f7"
+                                                            CornerRadius="3"
+                                                            Padding="4,0"
+                                                            ToolTip.Tip="{conv:Localize tooltip.mp_host}"
+                                                            IsVisible="{Binding IsHostOnly}">
+                                                        <TextBlock Text="{conv:Localize badge.mp_host}"
+                                                                   FontSize="9"
+                                                                   FontWeight="Bold"
+                                                                   Foreground="#1e1e2e" />
+                                                    </Border>
+                                                </Panel>
+                                            </Grid>
                                             <TextBlock Grid.Column="1"
                                                        Text="{Binding Version}"
                                                        Foreground="#a6adc8"

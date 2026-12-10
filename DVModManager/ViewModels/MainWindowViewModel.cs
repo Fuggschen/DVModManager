@@ -1620,7 +1620,9 @@ public partial class MainWindowViewModel : ViewModelBase
         // Keep the stored spelling, or on Linux a second file could appear next to the old one.
         name = ProfileService.FindByFileName(savedProfiles, name)?.Name ?? name;
 
-        var serverProfile = _profileService.BuildServerProfile(name, server, AllModInfos(), savedProfiles);
+        var current = AllModInfos();
+        var serverProfile = _profileService.BuildServerProfile(name, server, current, savedProfiles,
+            MultiplayerCompatibilityCatalog.ForInstalled(current));
         await _profileService.SaveProfileAsync(serverProfile.Profile, profilesPath);
         await RefreshProfileListAsync();
         _logger.LogInformation("Preparing to join {Server}: saved profile {Name}, applying it", server.Name, name);
@@ -2560,6 +2562,12 @@ public partial class MainWindowViewModel : ViewModelBase
                 if (mod.IsActive) ActiveMods.Add(vm);
                 else AvailableMods.Add(vm);
             }
+
+            var multiplayerList = MultiplayerCompatibilityCatalog.ForInstalled(mods);
+            foreach (var vm in AvailableMods.Concat(ActiveMods))
+                vm.MultiplayerSide = multiplayerList == null
+                    ? null
+                    : MultiplayerCompatibilityRules.Classify(vm.ModInfo, multiplayerList);
 
             if (!string.IsNullOrEmpty(selectedId))
             {

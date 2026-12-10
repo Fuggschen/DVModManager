@@ -9,31 +9,16 @@ namespace DVModManager.Helpers;
 /// </summary>
 /// <remarks>
 /// Mirrors <c>Multiplayer/API/ModCompatibilityManager.cs</c> in AMacro/dv-multiplayer
-/// (branch beta): a valid Info.json value wins over the built-in list, and ids
-/// compare case-sensitively. Mods can also register at runtime through the
-/// Multiplayer API, which a manager cannot see; those count as <see cref="MultiplayerCompatibility.Undefined"/> here.
+/// (branch beta): a valid Info.json value wins over the Multiplayer mod's own list, and ids
+/// compare case-sensitively. That list is read from the installed Multiplayer.dll
+/// (<see cref="MultiplayerDllReader"/>); null means it isn't available. Mods can also register
+/// at runtime through the Multiplayer API, which a manager cannot see; those count as
+/// <see cref="MultiplayerCompatibility.Undefined"/> here.
 /// </remarks>
 public static class MultiplayerCompatibilityRules
 {
-    // The Multiplayer mod's built-in entries, copied from ModCompatibilityManager.Awake.
-    private static readonly Dictionary<string, MultiplayerCompatibility> BuiltIn = new(StringComparer.Ordinal)
-    {
-        ["Multiplayer"] = MultiplayerCompatibility.All,
-        ["RuntimeUnityEditor"] = MultiplayerCompatibility.Client,
-        ["BookletOrganizer"] = MultiplayerCompatibility.Host,
-        ["RemoteDispatch"] = MultiplayerCompatibility.Client,
-        ["CommsRadioAPI"] = MultiplayerCompatibility.Client,
-        ["DVCustomCargo"] = MultiplayerCompatibility.All,
-        ["DVDiscordPresenceMod"] = MultiplayerCompatibility.Client,
-        ["DVLangHelper"] = MultiplayerCompatibility.Client,
-        ["LightingOverhaul"] = MultiplayerCompatibility.Client,
-        ["dv-improved-job-overview"] = MultiplayerCompatibility.Client,
-        ["dv_f_spammer"] = MultiplayerCompatibility.Client,
-        ["MessageBox"] = MultiplayerCompatibility.Client,
-        ["BetterModUI"] = MultiplayerCompatibility.Client
-    };
-
-    public static MultiplayerCompatibility Classify(ModInfo mod)
+    public static MultiplayerCompatibility Classify(ModInfo mod,
+        IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList)
     {
         // Case-sensitive like the Multiplayer mod's Enum.TryParse; numbers that name
         // no value fall through instead of becoming an unknown compatibility.
@@ -41,13 +26,17 @@ public static class MultiplayerCompatibilityRules
             && Enum.IsDefined(declared))
             return declared;
 
-        return BuiltIn.TryGetValue(mod.Id, out var builtIn) ? builtIn : MultiplayerCompatibility.Undefined;
+        return multiplayerList != null && multiplayerList.TryGetValue(mod.Id, out var listed)
+            ? listed
+            : MultiplayerCompatibility.Undefined;
     }
 
     /// <summary>True when the client must run this mod exactly when the host does.</summary>
-    public static bool MustMatchHost(ModInfo mod) =>
-        Classify(mod) is MultiplayerCompatibility.Undefined or MultiplayerCompatibility.All or MultiplayerCompatibility.Incompatible;
+    public static bool MustMatchHost(ModInfo mod, IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList) =>
+        Classify(mod, multiplayerList) is MultiplayerCompatibility.Undefined or MultiplayerCompatibility.All
+            or MultiplayerCompatibility.Incompatible;
 
     /// <summary>True when the mod can stay as it is on a client, whatever the host runs.</summary>
-    public static bool IsClientSafe(ModInfo mod) => !MustMatchHost(mod);
+    public static bool IsClientSafe(ModInfo mod, IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList) =>
+        !MustMatchHost(mod, multiplayerList);
 }

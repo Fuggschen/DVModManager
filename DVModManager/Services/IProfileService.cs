@@ -75,9 +75,12 @@ public interface IProfileService
     /// version when the list leaves it out, and the user's active client-only and host-only mods.
     /// Applying it turns every other mod off, as the Multiplayer mod requires. Download sources
     /// come from the installed copy, a placeholder, <paramref name="savedProfiles"/>, then the server's link.
+    /// <paramref name="multiplayerList"/> is the installed Multiplayer mod's own compatibility list;
+    /// without it only Info.json values count, and the statuses carry no compatibility.
     /// </summary>
     ServerProfile BuildServerProfile(string name, MultiplayerServer server,
-        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles);
+        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles,
+        IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList);
     ProfileDiff ComputeDiff(ModProfile profile, IReadOnlyList<ModInfo> currentMods);
     /// <summary>Groups <paramref name="diff"/> into what the apply overview shows, plus profile mods that cannot be downloaded.</summary>
     ProfileApplyOverview BuildApplyOverview(ModProfile profile, ProfileDiff diff, IReadOnlyList<ModInfo> currentMods);

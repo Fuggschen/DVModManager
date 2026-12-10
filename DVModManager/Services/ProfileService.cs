@@ -599,8 +599,14 @@ public class ProfileService : IProfileService
     public const string MultiplayerModId = "Multiplayer";
 
     public ServerProfile BuildServerProfile(string name, MultiplayerServer server,
-        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles)
+        IReadOnlyList<ModInfo> installedMods, IReadOnlyList<ModProfile> savedProfiles,
+        IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList)
     {
+        // Sides are only shown when the installed Multiplayer mod's list could be read
+        MultiplayerCompatibility Side(ModInfo mod) => multiplayerList == null
+            ? MultiplayerCompatibility.Undefined
+            : MultiplayerCompatibilityRules.Classify(mod, multiplayerList);
+
         // The first scan hit wins, as in BuildProfileFromSave: the active copy when a mod is in both folders.
         var installed = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
         var placeholders = new Dictionary<string, ModInfo>(StringComparer.OrdinalIgnoreCase);
@@ -633,18 +639,21 @@ public class ProfileService : IProfileService
                 : entry.RepositoryUrl != null ? ServerModState.Download
                 : ServerModState.NoAutoDownload;
             statuses.Add(new ServerModStatus(mod.Id, copy?.EffectiveDisplayName ?? entry.DisplayName ?? mod.Id,
-                mod.Version, copy?.Version, state));
+                mod.Version, copy?.Version, state,
+                Side(copy ?? new ModInfo { Id = mod.Id })));
         }
 
         // The Multiplayer mod never compares these with the host, so they keep running.
         // Unpinned, so applying the profile leaves their version alone.
         var requiredIds = required.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in installed.Values.Where(m =>
-                     m.IsActive && !requiredIds.Contains(m.Id) && MultiplayerCompatibilityRules.IsClientSafe(m)))
+                     m.IsActive && !requiredIds.Contains(m.Id) && MultiplayerCompatibilityRules.IsClientSafe(m, multiplayerList)))
         {
             var entry = EntryFromInstalledMod(mod, isActive: true);
             entry.Version = "";
             profile.Mods.Add(entry);
+            statuses.Add(new ServerModStatus(mod.Id, mod.EffectiveDisplayName, null, mod.Version,
+                ServerModState.Kept, Side(mod)));
         }
 
         return new ServerProfile(profile, statuses);

@@ -34,6 +34,19 @@ public class MainWindowViewModelTests
         Assert.Equal("", MainWindowViewModel.SelectedAfterRefresh(Listed, "", ""));
     }
 
+    [Theory]
+    [InlineData(MultiplayerCompatibility.Client, true, false)]
+    [InlineData(MultiplayerCompatibility.Host, false, true)]
+    [InlineData(MultiplayerCompatibility.All, false, false)]
+    [InlineData(null, false, false)]
+    public void ModRow_MarksClientAndHostMods(MultiplayerCompatibility? side, bool client, bool host)
+    {
+        using var mod = new ModItemViewModel(new ModInfo { Id = "SomeMod" }) { MultiplayerSide = side };
+
+        Assert.Equal(client, mod.IsClientOnly);
+        Assert.Equal(host, mod.IsHostOnly);
+    }
+
     private static ModGroupHeaderViewModel Header(string groupId) =>
         new(groupId, "Group", 0, false, "available",
             onRename: (_, _) => Task.CompletedTask,

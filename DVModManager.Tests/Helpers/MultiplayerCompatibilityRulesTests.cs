@@ -6,6 +6,14 @@ namespace DVModManager.Tests.Helpers;
 
 public class MultiplayerCompatibilityRulesTests
 {
+    private static readonly Dictionary<string, MultiplayerCompatibility> List = new()
+    {
+        ["Multiplayer"] = MultiplayerCompatibility.All,
+        ["RuntimeUnityEditor"] = MultiplayerCompatibility.Client,
+        ["BookletOrganizer"] = MultiplayerCompatibility.Host,
+        ["MessageBox"] = MultiplayerCompatibility.Client,
+    };
+
     private static ModInfo Mod(string id, string? compatibility = null) =>
         new() { Id = id, MultiplayerCompatibility = compatibility };
 
@@ -14,34 +22,39 @@ public class MultiplayerCompatibilityRulesTests
     {
         var mod = Mod("DoubleTrack");
 
-        Assert.Equal(MultiplayerCompatibility.Undefined, MultiplayerCompatibilityRules.Classify(mod));
-        Assert.True(MultiplayerCompatibilityRules.MustMatchHost(mod));
-        Assert.False(MultiplayerCompatibilityRules.IsClientSafe(mod));
+        Assert.Equal(MultiplayerCompatibility.Undefined, MultiplayerCompatibilityRules.Classify(mod, List));
+        Assert.True(MultiplayerCompatibilityRules.MustMatchHost(mod, List));
+        Assert.False(MultiplayerCompatibilityRules.IsClientSafe(mod, List));
     }
 
     [Theory]
     [InlineData("Multiplayer", MultiplayerCompatibility.All)]
-    [InlineData("DVCustomCargo", MultiplayerCompatibility.All)]
     [InlineData("BookletOrganizer", MultiplayerCompatibility.Host)]
     [InlineData("RuntimeUnityEditor", MultiplayerCompatibility.Client)]
-    [InlineData("dv-improved-job-overview", MultiplayerCompatibility.Client)]
-    public void Classify_UsesTheMultiplayerModsBuiltInList(string id, MultiplayerCompatibility expected)
+    public void Classify_UsesTheMultiplayerModsList(string id, MultiplayerCompatibility expected)
     {
-        Assert.Equal(expected, MultiplayerCompatibilityRules.Classify(Mod(id)));
+        Assert.Equal(expected, MultiplayerCompatibilityRules.Classify(Mod(id), List));
     }
 
     [Fact]
-    public void Classify_InfoJsonValue_WinsOverTheBuiltInList()
+    public void Classify_WithoutTheList_OnlyUsesInfoJson()
+    {
+        Assert.Equal(MultiplayerCompatibility.Undefined, MultiplayerCompatibilityRules.Classify(Mod("MessageBox"), null));
+        Assert.Equal(MultiplayerCompatibility.Client, MultiplayerCompatibilityRules.Classify(Mod("SomeMod", "Client"), null));
+    }
+
+    [Fact]
+    public void Classify_InfoJsonValue_WinsOverTheList()
     {
         Assert.Equal(MultiplayerCompatibility.All,
-            MultiplayerCompatibilityRules.Classify(Mod("RuntimeUnityEditor", "All")));
+            MultiplayerCompatibilityRules.Classify(Mod("RuntimeUnityEditor", "All"), List));
     }
 
     [Fact]
-    public void Classify_BuiltInIds_CompareCaseSensitively()
+    public void Classify_ListIds_CompareCaseSensitively()
     {
         Assert.Equal(MultiplayerCompatibility.Undefined,
-            MultiplayerCompatibilityRules.Classify(Mod("runtimeunityeditor")));
+            MultiplayerCompatibilityRules.Classify(Mod("runtimeunityeditor"), List));
     }
 
     [Theory]
@@ -49,12 +62,12 @@ public class MultiplayerCompatibilityRulesTests
     [InlineData("Sometimes")]
     [InlineData("7")]
     [InlineData("")]
-    public void Classify_InvalidInfoJsonValue_FallsBackToTheBuiltInList(string value)
+    public void Classify_InvalidInfoJsonValue_FallsBackToTheList(string value)
     {
         Assert.Equal(MultiplayerCompatibility.Client,
-            MultiplayerCompatibilityRules.Classify(Mod("MessageBox", value)));
+            MultiplayerCompatibilityRules.Classify(Mod("MessageBox", value), List));
         Assert.Equal(MultiplayerCompatibility.Undefined,
-            MultiplayerCompatibilityRules.Classify(Mod("SomeMod", value)));
+            MultiplayerCompatibilityRules.Classify(Mod("SomeMod", value), List));
     }
 
     [Theory]
@@ -65,6 +78,6 @@ public class MultiplayerCompatibilityRulesTests
     [InlineData("Client", true)]
     public void IsClientSafe_OnlyForHostAndClientMods(string value, bool expected)
     {
-        Assert.Equal(expected, MultiplayerCompatibilityRules.IsClientSafe(Mod("SomeMod", value)));
+        Assert.Equal(expected, MultiplayerCompatibilityRules.IsClientSafe(Mod("SomeMod", value), List));
     }
 }

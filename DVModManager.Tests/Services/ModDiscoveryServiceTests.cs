@@ -70,7 +70,7 @@ public class ModDiscoveryServiceTests
 
             Assert.NotNull(modInfo);
             Assert.Equal("Client", modInfo.MultiplayerCompatibility);
-            Assert.Equal(MultiplayerCompatibility.Client, MultiplayerCompatibilityRules.Classify(modInfo));
+            Assert.Equal(MultiplayerCompatibility.Client, MultiplayerCompatibilityRules.Classify(modInfo, null));
         }
         finally
         {

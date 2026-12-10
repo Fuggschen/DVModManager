@@ -471,3 +471,8 @@ status.profile_renamed,Profile '{0}' renamed to '{1}'.,Profil „{0}“ in „{1
 status.profile_rename_error,Renaming profile '{0}' failed.,Umbenennen von Profil „{0}“ fehlgeschlagen.,Échec du renommage du profil « {0} ».,
 status.profile_rename_blocked,Can't rename a profile while another task is running.,Profil kann nicht umbenannt werden: Eine andere Aufgabe läuft noch.,Impossible de renommer un profil pendant qu'une autre tâche est en cours.,
 dialog.rename_profile_taken_message,A profile named '{0}' already exists. Choose another name.,Ein Profil „{0}“ ist bereits vorhanden. Wählen Sie einen anderen Namen.,Un profil « {0} » existe déjà. Choisissez un autre nom.,
+badge.mp_client,CLIENT,CLIENT,CLIENT,
+badge.mp_host,HOST,HOST,HÔTE,
+tooltip.mp_client,"Multiplayer: client-side mod. It only changes your own game, so the host and other players don't need it.","Multiplayer: clientseitige Mod. Sie ändert nur dein eigenes Spiel, Host und andere Spieler brauchen sie nicht.","Multijoueur : mod côté client. Il ne modifie que votre propre jeu, l'hôte et les autres joueurs n'en ont pas besoin.",
+tooltip.mp_host,"Multiplayer: host-side mod. It only matters when you host, so players who join don't need it.","Multiplayer: hostseitige Mod. Sie zählt nur, wenn du hostest, beitretende Spieler brauchen sie nicht.","Multijoueur : mod côté hôte. Il ne compte que lorsque vous hébergez, les joueurs qui rejoignent n'en ont pas besoin.",
+server.mod.kept,Stays on,Bleibt an,Reste activé,

@@ -170,7 +170,7 @@ public partial class ServerBrowserViewModel : ViewModelBase
                          .OrderByDescending(s => s.CurrentPlayers)
                          .ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase))
             {
-                var notReady = BuildProfile(server, installed).Mods.Count(m => m.State != ServerModState.Ready);
+                var notReady = BuildProfile(server, installed).Mods.Count(m => m.State is not (ServerModState.Ready or ServerModState.Kept));
                 Servers.Add(new ServerItemViewModel(server, notReady, _loc));
             }
             // Keep the selection across a refresh when the server is still listed.
@@ -194,7 +194,8 @@ public partial class ServerBrowserViewModel : ViewModelBase
     }
 
     private ServerProfile BuildProfile(MultiplayerServer server, IReadOnlyList<ModInfo> installed) =>
-        _profiles.BuildServerProfile(_loc.GetString("server.profile_name", server.Name), server, installed, _savedProfiles);
+        _profiles.BuildServerProfile(_loc.GetString("server.profile_name", server.Name), server, installed,
+            _savedProfiles, Helpers.MultiplayerCompatibilityCatalog.ForInstalled(installed));
 
     partial void OnSelectedServerChanged(ServerItemViewModel? value)
     {
