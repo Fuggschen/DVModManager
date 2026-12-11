@@ -79,29 +79,6 @@ public class ModItemViewModelTests
         Assert.Contains("1.1.0", vm.StatusLabel);
     }
 
-    [Fact]
-    public void DisplayRequirements_ReflectsMissingDependencyIds()
-    {
-        var modInfo = new ModInfo
-        {
-            Id = "TestMod",
-            Requirements = ["ReqA", "ReqB"]
-        };
-
-        using var vm = new ModItemViewModel(modInfo);
-        vm.MissingDependencyIds.Add("ReqB");
-        vm.RefreshDisplayRequirements();
-
-        var display = vm.DisplayRequirements;
-        Assert.Equal(2, display.Count);
-
-        var reqA = display.First(d => d.Requirement == "ReqA");
-        Assert.False(reqA.IsMissing);
-
-        var reqB = display.First(d => d.Requirement == "ReqB");
-        Assert.True(reqB.IsMissing);
-    }
-
     [Theory]
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]

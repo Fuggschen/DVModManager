@@ -17,6 +17,7 @@ public class ModStateToBrushConverterTests
     [InlineData(ModState.NoMetadata, "#e74c3c")]
     [InlineData(ModState.Inactive, "#7f8c8d")]
     [InlineData(ModState.Missing, "#7f8c8d")]
+    [InlineData(ModState.Placeholder, "#e74c3c")]
     public void Convert_WhenModState_ReturnsExpectedColor(ModState state, string hexColor)
     {
         var result = _converter.Convert(state, typeof(IBrush), null, CultureInfo.InvariantCulture);

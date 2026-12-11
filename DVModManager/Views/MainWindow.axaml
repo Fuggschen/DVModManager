@@ -23,6 +23,19 @@
         <conv:StringKeyConverter x:Key="LocalizeConverter" />
     </Window.Resources>
 
+    <Window.Styles>
+        <!-- Fluent gives split buttons a 32 px minimum; the toolbar buttons are shorter -->
+        <Style Selector="SplitButton.startGame">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Background" Value="#a6e3a1" />
+            <Setter Property="Foreground" Value="#1e1e2e" />
+        </Style>
+        <!-- Some active mod has a requirement that is not installed, inactive or too old -->
+        <Style Selector="SplitButton.startGame.unmet">
+            <Setter Property="Background" Value="#f38ba8" />
+        </Style>
+    </Window.Styles>
+
     <Grid RowDefinitions="Auto,*,Auto">
 
         <!-- ═══════════════════════════════════════════════════════════
@@ -43,12 +56,17 @@
                                Foreground="#cdd6f4"
                                FontSize="13" />
 
-                    <ComboBox ItemsSource="{Binding ProfileNames}"
-                              Text="{Binding SelectedProfileName, Mode=TwoWay}"
-                              IsEditable="True"
+                    <ComboBox ItemsSource="{Binding ProfileChoices}"
+                              SelectedItem="{Binding SelectedProfileChoice, Mode=TwoWay}"
                               MinWidth="160"
                               Background="#313244"
-                              BorderBrush="#45475a" />
+                              BorderBrush="#45475a">
+                        <ComboBox.DataTemplates>
+                            <DataTemplate DataType="vm:NewProfileEntry">
+                                <TextBlock Text="{conv:Localize profile.new_entry}" />
+                            </DataTemplate>
+                        </ComboBox.DataTemplates>
+                    </ComboBox>
 
                     <Button Content="{conv:Localize toolbar.save_profile}"
                             Command="{Binding SaveCurrentProfileCommand}"
@@ -64,12 +82,20 @@
                             Foreground="#cdd6f4"
                             Padding="10,4" />
 
-                    <Button Content="{conv:Localize toolbar.start_game}"
-                            Command="{Binding StartGameCommand}"
-                            ToolTip.Tip="{conv:Localize toolbar.start_game.tooltip}"
-                            Background="#a6e3a1"
-                            Foreground="#1e1e2e"
-                            Padding="10,4" />
+                    <!-- Colors come from the startGame styles: a local Background would hide the red -->
+                    <SplitButton Content="{conv:Localize toolbar.start_game}"
+                                 Command="{Binding StartGameCommand}"
+                                 ToolTip.Tip="{Binding StartGameTooltip}"
+                                 Classes="startGame"
+                                 Classes.unmet="{Binding HasUnmetRequirements}"
+                                 Padding="10,4">
+                        <SplitButton.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <MenuItem Header="{conv:Localize toolbar.join_game}"
+                                          Command="{Binding OpenServerBrowserCommand}" />
+                            </MenuFlyout>
+                        </SplitButton.Flyout>
+                    </SplitButton>
                 </StackPanel>
 
                 <!-- Center: spacer -->

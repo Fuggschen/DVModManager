@@ -23,6 +23,16 @@ public partial class ModGroupHeaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isCollapsed;
     [ObservableProperty] private bool _isRenaming;
     [ObservableProperty] private string _editName = "";
+    /// <summary>True while a file drag hovers this group.</summary>
+    [ObservableProperty] private bool _isDropTarget;
+
+    /// <summary>
+    /// Group id of the section at the top of each panel that holds the mods with a pending
+    /// update. It is not a saved group, so it cannot be renamed, deleted or dropped into.
+    /// </summary>
+    public const string UpdatesSectionId = "pending-updates";
+
+    public bool IsUpdatesSection => GroupId == UpdatesSectionId;
 
     /// <summary>Which panel ("available" or "active") this header belongs to.</summary>
     public string Panel { get; }
@@ -49,11 +59,16 @@ public partial class ModGroupHeaderViewModel : ViewModelBase, IDisposable
 
         try
         {
-            _localization = App.Services.GetService(typeof(ILocalizationService)) as ILocalizationService;
-            if (_localization != null)
+            if (App.Services.GetService(typeof(ILocalizationService)) is ILocalizationService localization)
             {
-                _languageChangedHandler = (_, _) => OnPropertyChanged(nameof(ModCountLabel));
-                _localization.LanguageChanged += _languageChangedHandler;
+                _localization = localization;
+                _languageChangedHandler = (_, _) =>
+                {
+                    OnPropertyChanged(nameof(ModCountLabel));
+                    if (IsUpdatesSection)
+                        Name = localization.GetString("group.updates_available");
+                };
+                localization.LanguageChanged += _languageChangedHandler;
             }
         }
         catch { }

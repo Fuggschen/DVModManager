@@ -1,0 +1,321 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:DVModManager.ViewModels"
+        xmlns:conv="using:DVModManager.Converters"
+        x:Class="DVModManager.Views.ServerBrowserDialog"
+        x:DataType="vm:ServerBrowserViewModel"
+        Title="{conv:Localize server.dialog_title}"
+        Width="940" Height="600"
+        MinWidth="760" MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="#1e1e2e">
+
+    <Window.Styles>
+        <!-- Same colors the mod list uses for ready, changing and missing -->
+        <Style Selector="TextBlock.modState">
+            <Setter Property="Foreground" Value="#a6adc8" />
+        </Style>
+        <Style Selector="TextBlock.modState.ready">
+            <Setter Property="Foreground" Value="#a6e3a1" />
+        </Style>
+        <Style Selector="TextBlock.modState.change">
+            <Setter Property="Foreground" Value="#f9e2af" />
+        </Style>
+        <Style Selector="TextBlock.modState.missing">
+            <Setter Property="Foreground" Value="#f38ba8" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="*,Auto" Margin="16">
+
+        <Grid Grid.Row="0" ColumnDefinitions="320,8,*">
+
+            <!-- ── Server list ─────────────────────────────────────── -->
+            <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*">
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+                    <TextBlock Text="{conv:Localize server.list_title}"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="#cdd6f4"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Content="{conv:Localize server.refresh}"
+                            Command="{Binding RefreshCommand}"
+                            Background="#313244"
+                            Foreground="#cdd6f4"
+                            Padding="10,4" />
+                </Grid>
+                <TextBlock Grid.Row="1"
+                           Text="{Binding LobbyText}"
+                           Foreground="#6c7086"
+                           FontSize="11"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="0,0,0,8" />
+
+                <Border Grid.Row="2"
+                        Background="#181825"
+                        BorderBrush="#45475a"
+                        BorderThickness="1"
+                        CornerRadius="4">
+                    <Panel>
+                        <ListBox ItemsSource="{Binding Servers}"
+                                 SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                                 Background="Transparent"
+                                 BorderThickness="0">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ServerItemViewModel">
+                                    <StackPanel Margin="2,4" Spacing="1">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Name}"
+                                                       FontWeight="Medium"
+                                                       Foreground="#cdd6f4"
+                                                       FontSize="13"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Players}"
+                                                       Foreground="#a6adc8"
+                                                       FontSize="11"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,0,0,0" />
+                                        </Grid>
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Text="{Binding Mode}" Foreground="#6c7086" FontSize="11" />
+                                            <TextBlock Text="{Binding Difficulty}" Foreground="#6c7086" FontSize="11" />
+                                            <TextBlock Text="{conv:Localize server.password}"
+                                                       IsVisible="{Binding HasPassword}"
+                                                       Foreground="#f9e2af"
+                                                       FontSize="11" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding NotReadyText}"
+                                                   IsVisible="{Binding HasNotReady}"
+                                                   Foreground="#fab387"
+                                                   FontSize="11" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <!-- Loading, empty and error states sit over the list -->
+                        <StackPanel IsVisible="{Binding IsLoading}"
+                                    VerticalAlignment="Center"
+                                    Margin="16"
+                                    Spacing="8">
+                            <TextBlock Text="{conv:Localize server.loading}"
+                                       Foreground="#a6adc8"
+                                       FontSize="12"
+                                       HorizontalAlignment="Center" />
+                            <ProgressBar IsIndeterminate="True"
+                                         Height="3"
+                                         MinHeight="3"
+                                         Foreground="#89b4fa"
+                                         Background="#313244" />
+                        </StackPanel>
+                        <TextBlock IsVisible="{Binding IsEmpty}"
+                                   Text="{conv:Localize server.empty}"
+                                   Foreground="#a6adc8"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Margin="16" />
+                        <StackPanel IsVisible="{Binding HasError}"
+                                    VerticalAlignment="Center"
+                                    Margin="16"
+                                    Spacing="10">
+                            <TextBlock Text="{Binding ErrorMessage}"
+                                       Foreground="#f38ba8"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       TextAlignment="Center" />
+                            <Button Content="{conv:Localize server.retry}"
+                                    Command="{Binding RefreshCommand}"
+                                    HorizontalAlignment="Center"
+                                    Background="#313244"
+                                    Foreground="#cdd6f4"
+                                    Padding="12,4" />
+                        </StackPanel>
+                    </Panel>
+                </Border>
+            </Grid>
+
+            <GridSplitter Grid.Column="1" Background="Transparent" ResizeDirection="Columns" />
+
+            <!-- ── Selected server ─────────────────────────────────── -->
+            <Panel Grid.Column="2">
+                <TextBlock IsVisible="{Binding !HasSelection}"
+                           Text="{conv:Localize server.select_hint}"
+                           Foreground="#6c7086"
+                           FontSize="13"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+
+                <Grid IsVisible="{Binding HasSelection}"
+                      RowDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto">
+
+                    <TextBlock Grid.Row="0"
+                               Text="{Binding SelectedServer.Name, FallbackValue=''}"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="#cdd6f4"
+                               TextTrimming="CharacterEllipsis" />
+
+                    <WrapPanel Grid.Row="1" Margin="0,4,0,0">
+                        <TextBlock Text="{Binding SelectedServer.Players, FallbackValue=''}" Foreground="#a6adc8" FontSize="12" Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding SelectedServer.Mode, FallbackValue=''}" Foreground="#a6adc8" FontSize="12" Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding SelectedServer.Difficulty, FallbackValue=''}" Foreground="#a6adc8" FontSize="12" Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding SelectedServer.TimePassed, FallbackValue=''}" Foreground="#a6adc8" FontSize="12" Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding SelectedServer.Versions, FallbackValue=''}" Foreground="#a6adc8" FontSize="12" />
+                    </WrapPanel>
+
+                    <TextBlock Grid.Row="2"
+                               Text="{Binding SelectedServer.Details, FallbackValue=''}"
+                               IsVisible="{Binding SelectedServer.HasDetails, FallbackValue=False}"
+                               Foreground="#cdd6f4"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               MaxHeight="72"
+                               Margin="0,8,0,0" />
+
+                    <StackPanel Grid.Row="3" Margin="0,14,0,6" Spacing="2">
+                        <TextBlock Text="{conv:Localize server.mods_title}"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Foreground="#cdd6f4" />
+                        <TextBlock Text="{Binding Summary}"
+                                   Foreground="#a6adc8"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Border Grid.Row="4"
+                            Background="#181825"
+                            BorderBrush="#45475a"
+                            BorderThickness="1"
+                            CornerRadius="4">
+                        <ScrollViewer>
+                            <ItemsControl ItemsSource="{Binding SelectedServerMods}" Margin="8,4">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ServerModRowViewModel">
+                                        <Grid ColumnDefinitions="*,110,220" Margin="0,3">
+                                            <Grid ColumnDefinitions="Auto,*">
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           ToolTip.Tip="{Binding ModId}"
+                                                           Foreground="#cdd6f4"
+                                                           FontSize="12"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Panel Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                       HorizontalAlignment="Left">
+                                                    <Border Background="#94e2d5"
+                                                            CornerRadius="3"
+                                                            Padding="4,0"
+                                                            ToolTip.Tip="{conv:Localize tooltip.mp_client}"
+                                                            IsVisible="{Binding IsClientOnly}">
+                                                        <TextBlock Text="{conv:Localize badge.mp_client}"
+                                                                   FontSize="9"
+                                                                   FontWeight="Bold"
+                                                                   Foreground="#1e1e2e" />
+                                                    </Border>
+                                                    <Border Background="#cba6f7"
+                                                            CornerRadius="3"
+                                                            Padding="4,0"
+                                                            ToolTip.Tip="{conv:Localize tooltip.mp_host}"
+                                                            IsVisible="{Binding IsHostOnly}">
+                                                        <TextBlock Text="{conv:Localize badge.mp_host}"
+                                                                   FontSize="9"
+                                                                   FontWeight="Bold"
+                                                                   Foreground="#1e1e2e" />
+                                                    </Border>
+                                                </Panel>
+                                            </Grid>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Version}"
+                                                       Foreground="#a6adc8"
+                                                       FontSize="12"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Margin="8,0" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding StateText}"
+                                                       Classes="modState"
+                                                       Classes.ready="{Binding IsReady}"
+                                                       Classes.change="{Binding IsChange}"
+                                                       Classes.missing="{Binding IsMissing}"
+                                                       FontSize="12"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+
+                    <StackPanel Grid.Row="5"
+                                Margin="0,10,0,0"
+                                Spacing="4"
+                                IsVisible="{Binding CanSyncHostSettings}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <CheckBox Content="{conv:Localize server.sync_host_settings}"
+                                      ToolTip.Tip="{conv:Localize server.sync_host_settings.tooltip}"
+                                      IsChecked="{Binding SyncHostSettings}"
+                                      Foreground="#cdd6f4"
+                                      FontSize="12"
+                                      VerticalAlignment="Center" />
+                            <ComboBox ItemsSource="{Binding HostSettingsSyncOptions}"
+                                      SelectedItem="{Binding SelectedHostSettingsSync}"
+                                      IsEnabled="{Binding SyncHostSettings}"
+                                      Background="#313244"
+                                      BorderBrush="#45475a"
+                                      Foreground="#cdd6f4"
+                                      FontSize="12"
+                                      MinWidth="100"
+                                      VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="{conv:Localize server.sync_host_settings.companion_hint}"
+                                   IsVisible="{Binding SyncHostSettings}"
+                                   Foreground="#f9e2af"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Grid Grid.Row="6" ColumnDefinitions="Auto,Auto,*" Margin="0,12,0,0">
+                        <Button Content="{conv:Localize server.prepare_join}"
+                                ToolTip.Tip="{conv:Localize server.prepare_join.tooltip}"
+                                Command="{Binding PrepareJoinCommand}"
+                                CommandParameter="{Binding $parent[Window]}"
+                                Background="#89b4fa"
+                                Foreground="#1e1e2e"
+                                Padding="14,6" />
+                        <Button Grid.Column="1"
+                                Content="{conv:Localize server.save_modlist}"
+                                ToolTip.Tip="{conv:Localize server.save_modlist.tooltip}"
+                                Command="{Binding SaveModlistCommand}"
+                                Background="#313244"
+                                Foreground="#cdd6f4"
+                                Padding="14,6"
+                                Margin="8,0,0,0" />
+                        <TextBlock Grid.Column="2"
+                                   Text="{Binding StatusMessage}"
+                                   Foreground="#a6e3a1"
+                                   FontSize="12"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Margin="12,0,0,0" />
+                    </Grid>
+                </Grid>
+            </Panel>
+        </Grid>
+
+        <!-- Footer -->
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Margin="0,16,0,0">
+            <Button Content="{conv:Localize button.close}"
+                    Command="{Binding CloseCommand}"
+                    CommandParameter="{Binding $parent[Window]}"
+                    IsCancel="True"
+                    Background="#313244"
+                    Foreground="#cdd6f4"
+                    Padding="20,8" />
+        </StackPanel>
+    </Grid>
+</Window>

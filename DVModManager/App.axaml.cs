@@ -36,7 +36,7 @@ public class App : Application
 
         // Catch unhandled exceptions on any thread and surface them in the status bar / console
         // Use the shared resolver so logs land with settings, incl. XDG_CONFIG_HOME on Linux (H8)
-        var logDir = Path.Combine(ManagerStorage.ConfigDirectory, "logs");
+        var logDir = ManagerStorage.LogsDirectory;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             var ex = e.ExceptionObject as Exception;
@@ -46,7 +46,7 @@ public class App : Application
             try
             {
                 Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, $"dvmm-{DateTime.Now:yyyy-MM-dd}.log"), entry);
+                File.AppendAllText(ManagerStorage.LogFilePath(logDir, DateTime.Now), entry);
             }
             catch { }
             Console.Error.WriteLine(entry);
@@ -59,7 +59,7 @@ public class App : Application
             try
             {
                 Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, $"dvmm-{DateTime.Now:yyyy-MM-dd}.log"), entry);
+                File.AppendAllText(ManagerStorage.LogFilePath(logDir, DateTime.Now), entry);
             }
             catch { }
             Console.Error.WriteLine(entry);
@@ -91,16 +91,20 @@ public class App : Application
     private static void ConfigureServices(IServiceCollection services)
     {
         // Logging
-        var logDir = Path.Combine(ManagerStorage.ConfigDirectory, "logs");
+        var logDir = ManagerStorage.LogsDirectory;
         services.AddLogging(b =>
         {
             b.AddConsole();
             b.AddProvider(new FileLoggerProvider(logDir, LogLevel.Debug));
-            b.SetMinimumLevel(LogLevel.Debug);
+            LoggingSetup.ConfigureFilters(b);
         });
 
         // HTTP — named clients so every consumer pools connections (M7) and the
         // User-Agent is set exactly once instead of per request.
+        // Every client races IPv6 against IPv4: hosts like GitHub and the lobby server have
+        // both, and without the race a broken IPv6 route ends in a timeout (mostly on Linux).
+        services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() =>
+            new System.Net.Http.SocketsHttpHandler { ConnectCallback = DualStackConnector.ConnectAsync }));
         services.AddHttpClient("github", c =>
         {
             c.Timeout = TimeSpan.FromSeconds(60);
@@ -109,6 +113,11 @@ public class App : Application
         services.AddHttpClient("nexus", c =>
         {
             c.Timeout = TimeSpan.FromSeconds(60);
+        });
+        services.AddHttpClient("lobby", c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(15);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("DVModManager/1.0");
         });
 
         // Localization (must be registered early, before UI/ViewModels)
@@ -125,6 +134,8 @@ public class App : Application
         services.AddSingleton<IStorageMoveService, StorageMoveService>();
         services.AddSingleton<IModInstallService, ModInstallService>();
         services.AddSingleton<IProfileService, ProfileService>();
+        services.AddSingleton<ISaveGameService, SaveGameService>();
+        services.AddSingleton<IMultiplayerServerService, MultiplayerServerService>();
 
         // Update services
         services.AddSingleton<IGitHubModsService, GitHubModsService>();
@@ -144,5 +155,6 @@ public class App : Application
         services.AddTransient<MainWindowViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<ProfileViewModel>();
+        services.AddTransient<ServerBrowserViewModel>();
     }
 }

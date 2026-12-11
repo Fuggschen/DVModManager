@@ -6,6 +6,14 @@
              x:Class="DVModManager.Views.ModListView"
              x:Name="Root">
 
+    <UserControl.Styles>
+        <!-- The group a file drag would install into, in the drop hint's blue -->
+        <Style Selector="Border.dropTarget">
+            <Setter Property="BorderBrush" Value="#89b4fa" />
+            <Setter Property="Background" Value="#2689b4fa" />
+        </Style>
+    </UserControl.Styles>
+
     <Border x:Name="RootBorder"
             Background="#181825"
             BorderBrush="#313244"
@@ -61,13 +69,24 @@
                      BorderThickness="0,1,0,1"
                      Foreground="#cdd6f4"
                      Padding="10,6"
-                     Margin="0" />
+                     Margin="0">
+                <ToolTip.Tip>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{conv:Localize filter.help.fields}" FontWeight="SemiBold" />
+                        <TextBlock Text="{conv:Localize filter.help.and}" />
+                        <TextBlock Text="{conv:Localize filter.help.or}" />
+                        <TextBlock Text="{conv:Localize filter.help.exclude}" />
+                        <TextBlock Text="{conv:Localize filter.help.exact}" />
+                        <TextBlock Text="{conv:Localize filter.help.wildcard}" />
+                    </StackPanel>
+                </ToolTip.Tip>
+            </TextBox>
 
             <!-- Mod list — mixed ModGroupHeaderViewModel | ModItemViewModel -->
             <ListBox x:Name="ModListBox"
                      Grid.Row="2"
                      ItemsSource="{Binding #Root.Mods}"
-                     SelectedItem="{Binding #Root.SelectedMod, Mode=TwoWay}"
+                     SelectedItem="{Binding #Root.SelectedMod, Mode=OneWay}"
                      Background="Transparent"
                      BorderThickness="0"
                      Padding="4,4,16,4"
@@ -77,9 +96,12 @@
                     <!-- Group header -->
                     <DataTemplate x:DataType="vm:ModGroupHeaderViewModel">
                         <Border Background="#252540"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                Classes.dropTarget="{Binding IsDropTarget}"
                                 CornerRadius="4"
                                 Margin="0,4,0,1"
-                                Padding="6,4">
+                                Padding="5,3">
                             <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                 <!-- Collapse arrow -->
                                 <Button Grid.Column="0"
@@ -142,8 +164,13 @@
                                 <!-- Rename + Delete buttons -->
                                 <StackPanel Grid.Column="3"
                                             Orientation="Horizontal"
-                                            Spacing="2"
-                                            IsVisible="{Binding !IsRenaming}">
+                                            Spacing="2">
+                                    <StackPanel.IsVisible>
+                                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                            <Binding Path="!IsRenaming" />
+                                            <Binding Path="!IsUpdatesSection" />
+                                        </MultiBinding>
+                                    </StackPanel.IsVisible>
                                     <Button Command="{Binding BeginRenameCommand}"
                                             Background="Transparent"
                                             BorderThickness="0"
@@ -165,10 +192,13 @@
 
                     <!-- Regular mod item -->
                     <DataTemplate x:DataType="vm:ModItemViewModel">
-                        <Border Padding="8,6"
+                        <Border Padding="7,5"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                Classes.dropTarget="{Binding IsDropTarget}"
                                 CornerRadius="4"
                                 Margin="0,2">
-                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto">
+                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto">
 
                                 <!-- Group indent indicator -->
                                 <Border Grid.Column="0"
@@ -204,8 +234,32 @@
                                     </StackPanel>
                                 </StackPanel>
 
+                                <!-- Multiplayer side badge -->
+                                <Panel Grid.Column="3" Margin="0,0,4,0" VerticalAlignment="Center">
+                                    <Border Background="#94e2d5"
+                                            CornerRadius="3"
+                                            Padding="4,1"
+                                            ToolTip.Tip="{conv:Localize tooltip.mp_client}"
+                                            IsVisible="{Binding IsClientOnly}">
+                                        <TextBlock Text="{conv:Localize badge.mp_client}"
+                                                   FontSize="9"
+                                                   FontWeight="Bold"
+                                                   Foreground="#1e1e2e" />
+                                    </Border>
+                                    <Border Background="#cba6f7"
+                                            CornerRadius="3"
+                                            Padding="4,1"
+                                            ToolTip.Tip="{conv:Localize tooltip.mp_host}"
+                                            IsVisible="{Binding IsHostOnly}">
+                                        <TextBlock Text="{conv:Localize badge.mp_host}"
+                                                   FontSize="9"
+                                                   FontWeight="Bold"
+                                                   Foreground="#1e1e2e" />
+                                    </Border>
+                                </Panel>
+
                                 <!-- In-game (UMM) disabled badge -->
-                                <Border Grid.Column="3"
+                                <Border Grid.Column="4"
                                         Background="#7f8c8d"
                                         CornerRadius="3"
                                         Padding="4,1"
@@ -220,7 +274,7 @@
                                 </Border>
 
                                 <!-- Update badge -->
-                                <Border Grid.Column="4"
+                                <Border Grid.Column="5"
                                         Background="#f39c12"
                                         CornerRadius="3"
                                         Padding="4,1"
@@ -233,7 +287,7 @@
                                 </Border>
 
                                 <!-- Checkbox for multi-select (right edge) -->
-                                <CheckBox Grid.Column="5"
+                                <CheckBox Grid.Column="6"
                                           IsChecked="{Binding IsChecked}"
                                           VerticalAlignment="Center"
                                           Margin="8,0,0,0" />
@@ -272,6 +326,25 @@
                     </StackPanel>
                 </Border>
             </Panel>
+
+            <!-- Replaces the overlay while the drag hovers a group, so the group stays visible -->
+            <Border x:Name="GroupDropBanner"
+                    Grid.Row="2"
+                    IsVisible="False"
+                    IsHitTestVisible="False"
+                    ZIndex="100"
+                    VerticalAlignment="Bottom"
+                    HorizontalAlignment="Center"
+                    Margin="12"
+                    Padding="12,6"
+                    CornerRadius="6"
+                    Background="#1e1e2e"
+                    BorderBrush="#89b4fa"
+                    BorderThickness="1">
+                <TextBlock x:Name="GroupDropBannerText"
+                           FontSize="13"
+                           Foreground="#89b4fa" />
+            </Border>
         </Grid>
     </Border>
 </UserControl>

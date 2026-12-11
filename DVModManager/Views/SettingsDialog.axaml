@@ -160,6 +160,41 @@
                                   HorizontalAlignment="Right" />
                     </Grid>
 
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0"
+                                   Text="{conv:Localize settings.loader.source}"
+                                   Foreground="#cdd6f4"
+                                   FontSize="13"
+                                   VerticalAlignment="Center" />
+                        <ComboBox Grid.Column="1"
+                                  ItemsSource="{Binding AvailableLoaderSources}"
+                                  SelectedIndex="{Binding SelectedLoaderSourceIndex, Mode=TwoWay}"
+                                  ToolTip.Tip="{conv:Localize settings.loader.source.tooltip}"
+                                  Background="#313244"
+                                  BorderBrush="#45475a"
+                                  Foreground="#cdd6f4"
+                                  Width="130"
+                                  HorizontalAlignment="Right" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0"
+                                   Text="{conv:Localize settings.loader.version}"
+                                   Foreground="#cdd6f4"
+                                   FontSize="13"
+                                   VerticalAlignment="Center" />
+                        <ComboBox Grid.Column="1"
+                                  ItemsSource="{Binding AvailableLoaderVersions}"
+                                  SelectedItem="{Binding SelectedLoaderVersion, Mode=TwoWay}"
+                                  ToolTip.Tip="{conv:Localize settings.loader.version.tooltip}"
+                                  PlaceholderText="—"
+                                  Background="#313244"
+                                  BorderBrush="#45475a"
+                                  Foreground="#cdd6f4"
+                                  Width="130"
+                                  HorizontalAlignment="Right" />
+                    </Grid>
+
                     <!-- Loader status indicator (plain text) + actions -->
                     <Border Background="#181825"
                             CornerRadius="4"
@@ -186,6 +221,12 @@
                                         ToolTip.Tip="{conv:Localize loader.button.tooltip}"
                                         Background="#f9e2af"
                                         Foreground="#1e1e2e"
+                                        Padding="12,6" />
+                                <Button Content="{conv:Localize loader.button.from_zip}"
+                                        Command="{Binding InstallLoaderFromZipCommand}"
+                                        ToolTip.Tip="{conv:Localize loader.button.from_zip.tooltip}"
+                                        Background="#45475a"
+                                        Foreground="#cdd6f4"
                                         Padding="12,6" />
                                 <Button Content="{conv:Localize loader.uninstall.button}"
                                         Command="{Binding UninstallLoaderCommand}"

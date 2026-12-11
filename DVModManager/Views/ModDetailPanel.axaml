@@ -13,6 +13,28 @@
         <conv:StringKeyConverter x:Key="LocalizeConverter" />
     </UserControl.Resources>
 
+    <UserControl.Styles>
+        <Style Selector="TextBlock.requires">
+            <Setter Property="Foreground" Value="#a6adc8" />
+        </Style>
+        <!-- Orange the old missing dependencies list used for a requirement that is not met -->
+        <Style Selector="TextBlock.requires.unmet">
+            <Setter Property="Foreground" Value="#fab387" />
+        </Style>
+        <Style Selector="TextBlock.requiredBy">
+            <Setter Property="Foreground" Value="#a6adc8" />
+        </Style>
+        <!-- Same grey the app uses for inactive mods -->
+        <Style Selector="TextBlock.requiredBy.inactive">
+            <Setter Property="Foreground" Value="{StaticResource ModInactiveBrush}" />
+        </Style>
+        <!-- A mod without a homepage or repository keeps the button, dimmed, so the row does not shift -->
+        <Style Selector="Button.linkButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#313244" />
+            <Setter Property="Foreground" Value="#6c7086" />
+        </Style>
+    </UserControl.Styles>
+
     <!-- No selection placeholder -->
     <Panel>
         <TextBlock Text="{conv:Localize ui.select_mod_details}"
@@ -93,46 +115,83 @@
                 <Border Padding="16,8"
                         BorderBrush="#313244"
                         BorderThickness="0,0,0,1">
-                    <StackPanel Spacing="4">
-                        <Button Content="{conv:Localize link.homepage}"
-                                Classes="link"
-                                HorizontalAlignment="Left"
-                                IsVisible="{Binding SelectedMod.HomePage, Converter={StaticResource NullToBool}}"
-                                Tag="{Binding SelectedMod.HomePage}"
-                                Click="OnLinkClick"
-                                Background="Transparent"
-                                Foreground="#89b4fa"
-                                Padding="0"
-                                BorderThickness="0" />
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="{conv:Localize button.open_folder}"
+                                    Command="{Binding OpenModFolderCommand}"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
 
-                        <Button Content="{conv:Localize link.repository}"
-                                Classes="link"
-                                HorizontalAlignment="Left"
-                                IsVisible="{Binding SelectedMod.Repository, Converter={StaticResource NullToBool}}"
-                                Tag="{Binding SelectedMod.Repository}"
-                                Click="OnLinkClick"
-                                Background="Transparent"
-                                Foreground="#89b4fa"
-                                Padding="0"
-                                BorderThickness="0" />
+                            <Button Content="{conv:Localize button.uninstall}"
+                                    Command="{Binding UninstallSelectedModCommand}"
+                                    Background="#f38ba8"
+                                    Foreground="#1e1e2e"
+                                    Padding="10,4" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="{conv:Localize link.homepage}"
+                                    Classes="linkButton"
+                                    IsEnabled="{Binding SelectedMod.HomePage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    Tag="{Binding SelectedMod.HomePage}"
+                                    Click="OnLinkClick"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
+
+                            <Button Content="{conv:Localize link.repository}"
+                                    Classes="linkButton"
+                                    IsEnabled="{Binding SelectedMod.Repository, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    Tag="{Binding SelectedMod.Repository}"
+                                    Click="OnLinkClick"
+                                    Background="#45475a"
+                                    Foreground="#cdd6f4"
+                                    Padding="10,4" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
-                <!-- ── Requirements ───────────────────────────────── -->
+                <!-- ── Requires ───────────────────────────────────── -->
                 <Border Padding="16,8"
                         BorderBrush="#313244"
                         BorderThickness="0,0,0,1"
-                        IsVisible="{Binding SelectedMod.HasMissingDependency}">
+                        IsVisible="{Binding HasSelectedModRequires}">
                     <StackPanel Spacing="4">
-                        <TextBlock Text="{conv:Localize mod.missing_dependencies}"
-                                   Foreground="#f38ba8"
+                        <TextBlock Text="{conv:Localize mod.requires}"
+                                   Foreground="#cdd6f4"
                                    FontSize="12"
                                    FontWeight="SemiBold" />
-                        <ItemsControl ItemsSource="{Binding SelectedMod.DisplayRequirements}">
+                        <ItemsControl ItemsSource="{Binding SelectedModRequires}">
                             <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:DependencyDisplayItem">
-                                    <TextBlock Text="{Binding Requirement}"
-                                               Foreground="{Binding IsMissing, Converter={x:Static conv:DependencyColorConverter.Instance}}"
+                                <DataTemplate x:DataType="vm:RequiresDisplayItem">
+                                    <TextBlock Text="{Binding Label}"
+                                               Classes="requires"
+                                               Classes.unmet="{Binding !IsMet}"
+                                               FontSize="11"
+                                               Margin="8,1,0,0" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- ── Required by ────────────────────────────────── -->
+                <Border Padding="16,8"
+                        BorderBrush="#313244"
+                        BorderThickness="0,0,0,1"
+                        IsVisible="{Binding HasSelectedModRequiredBy}">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="{conv:Localize mod.required_by}"
+                                   Foreground="#cdd6f4"
+                                   FontSize="12"
+                                   FontWeight="SemiBold" />
+                        <ItemsControl ItemsSource="{Binding SelectedModRequiredBy}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:RequiredByDisplayItem">
+                                    <TextBlock Text="{Binding Label}"
+                                               Classes="requiredBy"
+                                               Classes.inactive="{Binding !IsActive}"
                                                FontSize="11"
                                                Margin="8,1,0,0" />
                                 </DataTemplate>
@@ -144,24 +203,13 @@
                 <!-- ── Actions ────────────────────────────────────── -->
                 <Border Padding="16,10"
                         BorderBrush="#313244"
-                        BorderThickness="0,0,0,1">
+                        BorderThickness="0,0,0,1"
+                        IsVisible="{Binding SelectedMod.HasUpdate}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Content="{conv:Localize button.update}"
                                 Command="{Binding UpdateSelectedModCommand}"
                                 IsVisible="{Binding SelectedMod.HasUpdate}"
                                 Background="#f39c12"
-                                Foreground="#1e1e2e"
-                                Padding="10,4" />
-
-                        <Button Content="{conv:Localize button.open_folder}"
-                                Command="{Binding OpenModFolderCommand}"
-                                Background="#45475a"
-                                Foreground="#cdd6f4"
-                                Padding="10,4" />
-
-                        <Button Content="{conv:Localize button.uninstall}"
-                                Command="{Binding UninstallSelectedModCommand}"
-                                Background="#f38ba8"
                                 Foreground="#1e1e2e"
                                 Padding="10,4" />
                     </StackPanel>

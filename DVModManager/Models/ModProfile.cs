@@ -18,10 +18,14 @@ public class ModProfile
 public class ProfileModEntry
 {
     public string ModId { get; set; } = "";
+    /// <summary>DisplayName from the mod's Info.json. Absent in profiles saved before it was added.</summary>
+    public string? DisplayName { get; set; }
     public string Version { get; set; } = "";
     public bool IsActive { get; set; }
     /// <summary>GitHub repository URL (e.g. https://github.com/owner/repo). Used to auto-download on import.</summary>
     public string? RepositoryUrl { get; set; }
     /// <summary>Nexus Mods or other homepage URL. Opened in the browser when auto-download is not possible.</summary>
     public string? HomePageUrl { get; set; }
+    /// <summary>Nexus Mods id of the mod, so a missing mod can still be found when it has no Nexus homepage.</summary>
+    public int? NexusModId { get; set; }
 }

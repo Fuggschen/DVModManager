@@ -17,7 +17,19 @@ public interface IModInstallService
     /// <summary>
     /// Updates <paramref name="mod"/> from its release zip. Other mods bundled in the zip are
     /// installed too, unless <paramref name="confirmExtraMods"/> returns false.
+    /// With <paramref name="requiredVersion"/> set, a zip whose Info.json reports another version
+    /// is rejected before anything on disk changes.
     /// </summary>
-    Task<bool> UpdateModAsync(ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath, IProgress<double>? progress = null, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods = null, CancellationToken ct = default);
-    Task<IReadOnlyList<ModInfo>> DownloadAndInstallFromUrlAsync(string downloadUrl, string gamePath, string storagePath, IProgress<double>? progress = null, CancellationToken ct = default);
+    Task<bool> UpdateModAsync(ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath, IProgress<double>? progress = null, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods = null, string? requiredVersion = null, CancellationToken ct = default);
+    /// <summary>
+    /// Downloads and installs a release zip, inactive. With <paramref name="expectedModId"/> and
+    /// <paramref name="requiredVersion"/> set, installs nothing unless the zip holds that mod in that version.
+    /// </summary>
+    Task<IReadOnlyList<ModInfo>> DownloadAndInstallFromUrlAsync(string downloadUrl, string gamePath, string storagePath, IProgress<double>? progress = null, string? expectedModId = null, string? requiredVersion = null, CancellationToken ct = default);
+    /// <summary>
+    /// Gives folders that older versions named <c>{name}.conflict-{stamp}</c> their mod's plain Id,
+    /// or moves them to the conflicts backup when another folder holds that Id. False when skipped
+    /// because another operation is running.
+    /// </summary>
+    Task<bool> RepairLegacyConflictFoldersAsync(string gamePath);
 }

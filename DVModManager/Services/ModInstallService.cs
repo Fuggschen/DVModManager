@@ -30,9 +30,29 @@ public class ModInstallService : IModInstallService
 
     private bool ShouldArchive => _settings.Settings.EnableVersionArchiving;
 
+    // One operation at a time touches Mods/ and Mods.inactive/. Public methods take it;
+    // the private cores they share never do, so nesting cannot deadlock.
+    private readonly SemaphoreSlim _folderLock = new(1, 1);
+
+    private async Task<T> LockedAsync<T>(Func<Task<T>> operation)
+    {
+        await _folderLock.WaitAsync();
+        try
+        {
+            return await operation();
+        }
+        finally
+        {
+            _folderLock.Release();
+        }
+    }
+
     // ── Activate: Mods.inactive/{folder} → Mods/{folder} ───────────────────────────────────────
 
-    public async Task<bool> ActivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default)
+    public Task<bool> ActivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default) =>
+        LockedAsync(() => ActivateCoreAsync(mod, gamePath, ct));
+
+    private async Task<bool> ActivateCoreAsync(ModInfo mod, string gamePath, CancellationToken ct)
     {
         // Use the stored FolderPath so we handle mods whose folder name ≠ mod.Id
         var inactivePath = mod.FolderPath;
@@ -59,7 +79,18 @@ public class ModInstallService : IModInstallService
         try
         {
             Directory.CreateDirectory(Path.Combine(gamePath, "Mods"));
-            await Task.Run(() => MoveDirectory(inactivePath, activePath), ct);
+            await Task.Run(() =>
+            {
+                // Same rule as deactivating: a folder in the way leaves the game's mod folders.
+                if (Directory.Exists(activePath))
+                {
+                    var backupPath = MoveToConflictBackup(activePath, folderName);
+                    _logger.LogWarning(
+                        "Active folder already exists at {Path}; moved it to {Backup} instead of deleting",
+                        activePath, backupPath);
+                }
+                MoveDirectory(inactivePath, activePath);
+            }, ct);
             mod.FolderPath = activePath;
             mod.IsActive   = true;
             mod.State      = ModState.Active;
@@ -75,7 +106,10 @@ public class ModInstallService : IModInstallService
 
     // ── Deactivate: Mods/{folder} → Mods.inactive/{folder} ─────────────────────────────────────
 
-    public async Task<bool> DeactivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default)
+    public Task<bool> DeactivateModAsync(ModInfo mod, string gamePath, CancellationToken ct = default) =>
+        LockedAsync(() => DeactivateCoreAsync(mod, gamePath, ct));
+
+    private async Task<bool> DeactivateCoreAsync(ModInfo mod, string gamePath, CancellationToken ct)
     {
         // Use the stored FolderPath so we handle mods whose folder name ≠ mod.Id
         var activePath   = mod.FolderPath;
@@ -106,14 +140,13 @@ public class ModInstallService : IModInstallService
                 Directory.CreateDirectory(Path.Combine(gamePath, "Mods.inactive"));
 
                 // Never silently destroy a leftover/other mod at the target (C3):
-                // preserve it under a conflict name instead of deleting it.
+                // preserve it outside the game's mod folders instead of deleting it.
                 if (Directory.Exists(inactivePath))
                 {
-                    var conflictPath = GetConflictPath(inactivePath);
+                    var backupPath = MoveToConflictBackup(inactivePath, folderName);
                     _logger.LogWarning(
-                        "Inactive folder already exists at {Path}; moving it to {Conflict} instead of deleting",
-                        inactivePath, conflictPath);
-                    MoveDirectory(inactivePath, conflictPath);
+                        "Inactive folder already exists at {Path}; moved it to {Backup} instead of deleting",
+                        inactivePath, backupPath);
                 }
 
                 MoveDirectory(activePath, inactivePath);
@@ -134,16 +167,23 @@ public class ModInstallService : IModInstallService
 
     // ── Install: extract archive → Mods/ or Mods.inactive/ ───────────────────
 
-    public async Task<IReadOnlyList<ModInfo>> InstallFromArchiveAsync(
+    public Task<IReadOnlyList<ModInfo>> InstallFromArchiveAsync(
         string archivePath, string gamePath, string storagePath,
         bool activate = true, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmMultiple = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        LockedAsync(() => InstallFromArchiveCoreAsync(archivePath, gamePath, storagePath, activate, confirmMultiple,
+            expectedModId: null, requiredVersion: null, ct));
+
+    private async Task<IReadOnlyList<ModInfo>> InstallFromArchiveCoreAsync(
+        string archivePath, string gamePath, string storagePath, bool activate,
+        Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmMultiple,
+        string? expectedModId, string? requiredVersion, CancellationToken ct)
     {
         // Extract to a temp dir first to discover the mod ids; always cleaned up in finally (C4)
         var tempDir = Path.Combine(Path.GetTempPath(), "dvmm_" + Guid.NewGuid());
         try
         {
-            await Task.Run(() => SafeExtractToDirectory(archivePath, tempDir), ct);
+            await Task.Run(() => ZipExtraction.ExtractToDirectory(archivePath, tempDir), ct);
 
             // An archive may bundle several mods, one per top-level folder (#44)
             var staged = await ReadStagedModsAsync(tempDir, archivePath, ct);
@@ -151,6 +191,20 @@ public class ModInstallService : IModInstallService
             {
                 _logger.LogError("No installable Info.json found in archive {Archive}", archivePath);
                 return [];
+            }
+
+            if (requiredVersion != null)
+            {
+                var expected = staged.FirstOrDefault(m =>
+                    string.Equals(m.Info.Id, expectedModId, StringComparison.OrdinalIgnoreCase));
+                if (expected == null || !VersionMatcher.Matches(expected.Info.Version, requiredVersion))
+                {
+                    _logger.LogError(
+                        "Install of {Archive} aborted: requested {Id} v{Required}, archive contains {Found}",
+                        archivePath, expectedModId, requiredVersion,
+                        string.Join(", ", staged.Select(m => $"{m.Info.Id} v{m.Info.Version}")));
+                    return [];
+                }
             }
 
             if (staged.Count > 1 && confirmMultiple != null
@@ -298,9 +352,13 @@ public class ModInstallService : IModInstallService
 
     // ── Install from folder ─────────────────────────────────────────────────────────────
 
-    public async Task<ModInfo?> InstallFromFolderAsync(
+    public Task<ModInfo?> InstallFromFolderAsync(
         string modFolderPath, string gamePath, string storagePath,
-        bool activate = false, CancellationToken ct = default)
+        bool activate = false, CancellationToken ct = default) =>
+        LockedAsync(() => InstallFromFolderCoreAsync(modFolderPath, gamePath, storagePath, activate, ct));
+
+    private async Task<ModInfo?> InstallFromFolderCoreAsync(
+        string modFolderPath, string gamePath, string storagePath, bool activate, CancellationToken ct)
     {
         try
         {
@@ -408,7 +466,10 @@ public class ModInstallService : IModInstallService
 
     // ── Uninstall ─────────────────────────────────────────────────────────────
 
-    public async Task<bool> UninstallModAsync(ModInfo mod, string gamePath, string storagePath, bool hardDelete = false, CancellationToken ct = default)
+    public Task<bool> UninstallModAsync(ModInfo mod, string gamePath, string storagePath, bool hardDelete = false, CancellationToken ct = default) =>
+        LockedAsync(() => UninstallCoreAsync(mod, storagePath, hardDelete));
+
+    private async Task<bool> UninstallCoreAsync(ModInfo mod, string storagePath, bool hardDelete)
     {
         try
         {
@@ -419,8 +480,9 @@ public class ModInstallService : IModInstallService
             }
             else
             {
-                // Archive current state into the version cache before removing
-                if (ShouldArchive && Directory.Exists(mod.FolderPath))
+                // Archive current state into the version cache before removing.
+                // A placeholder holds no mod files, so caching it would fake a version.
+                if (ShouldArchive && !mod.IsPlaceholder && Directory.Exists(mod.FolderPath))
                     await _versionCache.ArchiveCurrentVersionAsync(mod, storagePath);
 
                 if (Directory.Exists(mod.FolderPath)) Directory.Delete(mod.FolderPath, true);
@@ -437,8 +499,12 @@ public class ModInstallService : IModInstallService
 
     // ── Rollback ──────────────────────────────────────────────────────────────
 
-    public async Task<bool> RollbackToVersionAsync(
-        string modId, string version, string gamePath, string storagePath, CancellationToken ct = default)
+    public Task<bool> RollbackToVersionAsync(
+        string modId, string version, string gamePath, string storagePath, CancellationToken ct = default) =>
+        LockedAsync(() => RollbackCoreAsync(modId, version, gamePath, storagePath, ct));
+
+    private async Task<bool> RollbackCoreAsync(
+        string modId, string version, string gamePath, string storagePath, CancellationToken ct)
     {
         try
         {
@@ -480,7 +546,7 @@ public class ModInstallService : IModInstallService
                 await Task.Run(() =>
                 {
                     TryDeleteDirectory(stagingDir);
-                    SafeExtractToDirectory(archivePath, stagingDir);
+                    ZipExtraction.ExtractToDirectory(archivePath, stagingDir);
                 }, ct);
             }
             catch (Exception ex)
@@ -551,10 +617,16 @@ public class ModInstallService : IModInstallService
 
     // ── Update ────────────────────────────────────────────────────────────────
 
-    public async Task<bool> UpdateModAsync(
+    public Task<bool> UpdateModAsync(
         ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath,
         IProgress<double>? progress = null, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods = null,
-        CancellationToken ct = default)
+        string? requiredVersion = null, CancellationToken ct = default) =>
+        LockedAsync(() => UpdateCoreAsync(mod, update, gamePath, storagePath, progress, confirmExtraMods, requiredVersion, ct));
+
+    private async Task<bool> UpdateCoreAsync(
+        ModInfo mod, ModUpdateInfo update, string gamePath, string storagePath,
+        IProgress<double>? progress, Func<IReadOnlyList<ModInfo>, Task<bool>>? confirmExtraMods,
+        string? requiredVersion, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(update.DownloadUrl))
         {
@@ -619,7 +691,7 @@ public class ModInstallService : IModInstallService
                 await Task.Run(() =>
                 {
                     if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
-                    SafeExtractToDirectory(downloadPath, stagingDir);
+                    ZipExtraction.ExtractToDirectory(downloadPath, stagingDir);
                 }, ct);
             }
             catch (Exception ex)
@@ -638,6 +710,15 @@ public class ModInstallService : IModInstallService
             {
                 _logger.LogError("Update aborted for {Id}: no matching Info.json in downloaded zip", mod.Id);
                 TryDeleteDirectory(stagingDir);
+                return false;
+            }
+            if (requiredVersion != null && !VersionMatcher.Matches(target.Info.Version, requiredVersion))
+            {
+                _logger.LogError(
+                    "Update aborted for {Id}: requested v{Required} but the downloaded zip contains v{Actual}",
+                    mod.Id, requiredVersion, target.Info.Version);
+                TryDeleteDirectory(stagingDir);
+                try { File.Delete(downloadPath); } catch { /* best-effort */ }
                 return false;
             }
             var stagedRoot = target.Root;
@@ -722,7 +803,7 @@ public class ModInstallService : IModInstallService
             // 5. Clean up downloaded zip after successful install
             try { File.Delete(downloadPath); } catch { /* best-effort */ }
 
-            _logger.LogInformation("Updated {Id} to v{Version}", mod.Id, update.LatestVersion);
+            _logger.LogInformation("Updated {Id} from v{FromVersion} to v{Version}", mod.Id, mod.Version, target.Info.Version);
             return true;
         }
         catch (Exception ex)
@@ -736,7 +817,8 @@ public class ModInstallService : IModInstallService
 
     public async Task<IReadOnlyList<ModInfo>> DownloadAndInstallFromUrlAsync(
         string downloadUrl, string gamePath, string storagePath,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, string? expectedModId = null, string? requiredVersion = null,
+        CancellationToken ct = default)
     {
         try
         {
@@ -765,7 +847,10 @@ public class ModInstallService : IModInstallService
                 }
             }
 
-            var result = await InstallFromArchiveAsync(downloadPath, gamePath, storagePath, activate: false, ct: ct);
+            // Only the install takes the folder lock; the download above leaves the mod folders alone.
+            var result = await LockedAsync(() => InstallFromArchiveCoreAsync(
+                downloadPath, gamePath, storagePath, activate: false, confirmMultiple: null,
+                expectedModId, requiredVersion, ct));
 
             try { File.Delete(downloadPath); } catch { /* best-effort cleanup */ }
 
@@ -781,8 +866,9 @@ public class ModInstallService : IModInstallService
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Moves a directory, handling cross-volume scenarios where Directory.Move fails.
-    /// Falls back to recursive copy + delete when source and destination are on different roots.
+    /// Moves a directory, falling back to copy + delete only when Directory.Move fails
+    /// because the destination is on another volume. A locked file or an existing
+    /// destination rethrows instead, so a mod never ends up in two places.
     /// </summary>
     private static void MoveDirectory(string source, string destination)
     {
@@ -790,49 +876,38 @@ public class ModInstallService : IModInstallService
         {
             Directory.Move(source, destination);
         }
-        catch (IOException)
+        catch (IOException ex) when (IsCrossVolumeMove(source, destination, ex) && !Directory.Exists(destination))
         {
-            // Cross-volume: copy then delete
-            CopyDirectoryRecursive(source, destination);
-            Directory.Delete(source, true);
+            MoveDirectoryByCopy(source, destination);
         }
     }
 
+    // On Windows the roots differ or the OS reports ERROR_NOT_SAME_DEVICE (mounted folders).
+    // Other platforms report EXDEV, whose mapping varies, and do not block moves over open
+    // files, so any IOException counts there.
+    private static bool IsCrossVolumeMove(string source, string destination, IOException ex) =>
+        !OperatingSystem.IsWindows()
+        || ex.HResult == unchecked((int)0x80070011)
+        || !string.Equals(Path.GetPathRoot(Path.GetFullPath(source)),
+            Path.GetPathRoot(Path.GetFullPath(destination)), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Extracts a zip entry-by-entry, normalizing Windows-style <c>\</c> separators
-    /// in entry paths (which are not separators on Unix) and validating that every
-    /// destination stays inside <paramref name="destinationDir"/> (zip-slip) (H4).
+    /// Copies <paramref name="source"/> to <paramref name="destination"/> and deletes the source.
+    /// When the delete fails partway, the removed files are copied back and the copy is deleted,
+    /// so the folder stays complete at its source and the exception is rethrown.
     /// </summary>
-    private static void SafeExtractToDirectory(string zipPath, string destinationDir)
+    internal static void MoveDirectoryByCopy(string source, string destination)
     {
-        Directory.CreateDirectory(destinationDir);
-        var rootFull = Path.GetFullPath(destinationDir);
-        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
-            rootFull += Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-        using var archive = ZipFile.OpenRead(zipPath);
-
-        foreach (var entry in archive.Entries)
+        CopyDirectoryRecursive(source, destination);
+        try
         {
-            // Normalize entry path: '\' → '/' then to the platform separator
-            var relative = entry.FullName.Replace('\\', '/');
-            while (relative.StartsWith('/')) relative = relative.TrimStart('/');
-
-            var destination = Path.GetFullPath(Path.Combine(rootFull, relative));
-            if (!destination.StartsWith(rootFull, comparison))
-                throw new InvalidOperationException($"Zip entry '{entry.FullName}' escapes extraction directory.");
-
-            if (string.IsNullOrEmpty(entry.Name)) // directory entry
-            {
-                Directory.CreateDirectory(destination);
-                continue;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            entry.ExtractToFile(destination, overwrite: true);
+            Directory.Delete(source, true);
+        }
+        catch
+        {
+            CopyMissingFilesRecursive(destination, source);
+            TryDeleteDirectory(destination);
+            throw;
         }
     }
 
@@ -866,19 +941,125 @@ public class ModInstallService : IModInstallService
     }
 
     /// <summary>
-    /// Returns a non-existing sibling path that preserves a conflicting directory
-    /// instead of deleting it (e.g. <c>MyMod.conflict-20260924-075500</c>).
+    /// Moves a mod folder that is in the way to <c>{StoragePath}/conflicts/{name}-{stamp}</c>.
+    /// Kept inside Mods/ or Mods.inactive/, the game would load it as a second copy of the mod.
+    /// Returns the backup path.
     /// </summary>
-    private static string GetConflictPath(string path)
+    private string MoveToConflictBackup(string folder, string name)
     {
-        var parent = Path.GetDirectoryName(path)!;
-        var name   = Path.GetFileName(path);
-        var stamp  = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        var candidate = Path.Combine(parent, $"{name}.conflict-{stamp}");
+        var conflictsDir = Path.Combine(_settings.Settings.StoragePath, ConflictsFolderName);
+        Directory.CreateDirectory(conflictsDir);
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        var target = Path.Combine(conflictsDir, $"{name}-{stamp}");
         var n = 1;
-        while (Directory.Exists(candidate))
-            candidate = Path.Combine(parent, $"{name}.conflict-{stamp}-{n++}");
-        return candidate;
+        while (Directory.Exists(target))
+            target = Path.Combine(conflictsDir, $"{name}-{stamp}-{n++}");
+        MoveDirectory(folder, target);
+        return target;
+    }
+
+    /// <summary>Folder under the storage path that holds mod copies moved out of the way.</summary>
+    public const string ConflictsFolderName = "conflicts";
+
+    // Older versions preserved a conflicting copy next to the mod as {name}.conflict-{stamp}.
+    private const string LegacyConflictMarker = ".conflict-";
+
+    /// <summary>
+    /// Renames each <c>{name}.conflict-{stamp}</c> folder in Mods/ and Mods.inactive/ to the plain
+    /// Id of the mod it holds, since the game loads it like any other mod. A copy whose Id another
+    /// folder already holds is a duplicate and moves to the conflicts backup instead. Nothing is
+    /// deleted. Returns false without touching anything while another operation holds the lock.
+    /// </summary>
+    public async Task<bool> RepairLegacyConflictFoldersAsync(string gamePath)
+    {
+        if (!await _folderLock.WaitAsync(0)) return false;
+        try
+        {
+            await Task.Run(() => RepairLegacyConflictFolders(gamePath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Startup goes on; the folders stay as they are until the next start.
+            _logger.LogWarning(ex, "Repairing conflict folders in {GamePath} failed", gamePath);
+        }
+        finally
+        {
+            _folderLock.Release();
+        }
+        return true;
+    }
+
+    private void RepairLegacyConflictFolders(string gamePath)
+    {
+        string[] roots = [Path.Combine(gamePath, "Mods"), Path.Combine(gamePath, "Mods.inactive")];
+        foreach (var root in roots.Where(Directory.Exists))
+        {
+            foreach (var dir in Directory.GetDirectories(root))
+            {
+                if (!Path.GetFileName(dir).Contains(LegacyConflictMarker, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var modId = ReadModId(dir);
+                if (!PathSafety.IsValidModId(modId)) continue;
+
+                try
+                {
+                    var plainPath = PathSafety.SafeCombine(root, modId);
+                    if (!Directory.Exists(plainPath) && !HasOtherFolderWithModId(roots, modId!, dir))
+                    {
+                        Directory.Move(dir, plainPath);
+                        _logger.LogInformation("Renamed {Folder} to {Plain}", dir, plainPath);
+                    }
+                    else
+                    {
+                        var backupPath = MoveToConflictBackup(dir, modId!);
+                        _logger.LogWarning("{Folder} duplicates installed mod {Id}; moved it to {Backup}",
+                            dir, modId, backupPath);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not repair {Folder}", dir);
+                }
+            }
+        }
+    }
+
+    private bool HasOtherFolderWithModId(string[] roots, string modId, string except)
+    {
+        foreach (var root in roots.Where(Directory.Exists))
+        {
+            foreach (var dir in Directory.GetDirectories(root))
+            {
+                if (IsInstallerWorkDir(dir) || PathsEqual(dir, except)) continue;
+                if (string.Equals(Path.GetFileName(dir), modId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ReadModId(dir), modId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool PathsEqual(string a, string b) =>
+        string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The Id in the folder's Info.json, or null when there is none or it is unreadable.</summary>
+    private string? ReadModId(string dir)
+    {
+        var infoPath = InfoJsonLocator.Locate(dir);
+        if (infoPath == null) return null;
+        try
+        {
+            var doc = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(infoPath), JsonOptions);
+            return (doc.TryGetProperty("Id", out var idElem) || doc.TryGetProperty("id", out idElem))
+                && idElem.ValueKind == JsonValueKind.String
+                ? idElem.GetString()
+                : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read {Path}", infoPath);
+            return null;
+        }
     }
 
     /// <summary>Best-effort recursive directory delete that never throws.</summary>
@@ -951,8 +1132,8 @@ public class ModInstallService : IModInstallService
     }
 
     /// <summary>
-    /// Matches the installer's intermediate folders (same set ModDiscoveryService skips)
-    /// plus preserved <c>*.conflict-*</c> folders, which never count as the live install.
+    /// Matches the installer's intermediate folders (same set ModDiscoveryService skips).
+    /// Any other folder is a mod to the game, whatever its name.
     /// </summary>
     private static bool IsInstallerWorkDir(string dir)
     {
@@ -960,8 +1141,7 @@ public class ModInstallService : IModInstallService
         return name.EndsWith(".staging", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith(".backup", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith(".update_staging", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".update_backup", StringComparison.OrdinalIgnoreCase)
-            || name.Contains(".conflict-", StringComparison.OrdinalIgnoreCase);
+            || name.EndsWith(".update_backup", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>An extracted mod folder and its parsed Info.json.</summary>

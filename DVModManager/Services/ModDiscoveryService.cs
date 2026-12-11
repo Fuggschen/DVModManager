@@ -35,6 +35,7 @@ public sealed class ModDiscoveryService : IModDiscoveryService
             foreach (var dir in Directory.GetDirectories(activeDir))
             {
                 if (IsInternalDir(dir)) continue;
+                RestoreOwnerAccess(dir);
                 var mod = await ParseModInfoAsync(dir, isActive: true);
                 if (mod != null) mods.Add(mod);
             }
@@ -45,12 +46,24 @@ public sealed class ModDiscoveryService : IModDiscoveryService
             foreach (var dir in Directory.GetDirectories(inactiveDir))
             {
                 if (IsInternalDir(dir)) continue;
+                RestoreOwnerAccess(dir);
                 var mod = await ParseModInfoAsync(dir, isActive: false);
                 if (mod != null) mods.Add(mod);
             }
         }
 
+        RemoveReplacedPlaceholders(mods);
         return mods;
+    }
+
+    /// <summary>
+    /// Repairs mods extracted with a Windows attribute taken as their Unix mode (#62), which
+    /// leaves files the owner cannot read, Info.json included. Runs before the folder is parsed.
+    /// </summary>
+    private static void RestoreOwnerAccess(string dir)
+    {
+        if (!OperatingSystem.IsWindows())
+            ZipExtraction.RestoreOwnerAccess(dir);
     }
 
     /// <summary>
@@ -73,7 +86,11 @@ public sealed class ModDiscoveryService : IModDiscoveryService
 
         ModInfo mod;
 
-        if (infoPath == null)
+        if (infoPath == null && ModPlaceholder.Locate(folderPath) is { } placeholderPath)
+        {
+            mod = await ParsePlaceholderAsync(folderPath, placeholderPath);
+        }
+        else if (infoPath == null)
         {
             // Orphan folder — no Info.json
             mod = new ModInfo
@@ -110,6 +127,61 @@ public sealed class ModDiscoveryService : IModDiscoveryService
             mod.State = isActive ? ModState.Active : ModState.Inactive;
 
         return mod;
+    }
+
+    private async Task<ModInfo> ParsePlaceholderAsync(string folderPath, string placeholderPath)
+    {
+        var entry = await ModPlaceholder.ReadAsync(placeholderPath);
+        if (entry == null)
+            _logger.LogWarning("Failed to parse {Path}; using the folder name as mod id", placeholderPath);
+
+        var id = entry?.ModId is { } entryId && !string.IsNullOrWhiteSpace(entryId)
+            ? entryId
+            : Path.GetFileName(folderPath);
+        return new ModInfo
+        {
+            Id = id,
+            DisplayName = entry?.DisplayName is { } name && !string.IsNullOrWhiteSpace(name) ? name : id,
+            Version = entry?.Version is { Length: > 0 } version ? version : "0.0.0",
+            HomePage = entry?.HomePageUrl,
+            Repository = entry?.RepositoryUrl,
+            NexusModId = entry?.NexusModId,
+            HasMetadata = false,
+            IsPlaceholder = true,
+            State = ModState.Placeholder
+        };
+    }
+
+    /// <summary>
+    /// Drops placeholders that a real install has replaced: a placeholder.json next
+    /// to a real Info.json is deleted, and a placeholder folder whose id is now
+    /// installed elsewhere is removed from disk and from <paramref name="mods"/>.
+    /// </summary>
+    private void RemoveReplacedPlaceholders(List<ModInfo> mods)
+    {
+        // Folders without Info.json fall back to their folder name as id; they are not a real install.
+        var installedFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in mods.Where(m => !m.IsPlaceholder && m.HasMetadata))
+            installedFolders.TryAdd(m.Id, m.FolderPath);
+
+        foreach (var mod in mods.ToList())
+        {
+            if (!mod.IsPlaceholder && ModPlaceholder.Locate(mod.FolderPath) == null) continue;
+            if (mod.IsPlaceholder && !installedFolders.ContainsKey(mod.Id)) continue;
+
+            try
+            {
+                // Settings imported into the placeholder belong to the mod that replaced it.
+                if (mod.IsPlaceholder) ModPlaceholder.MoveSettingsTo(mod.FolderPath, installedFolders[mod.Id]);
+                ModPlaceholder.Remove(mod.FolderPath);
+                if (mod.IsPlaceholder) mods.Remove(mod);
+                _logger.LogInformation("Removed placeholder for installed mod {Id}", mod.Id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not remove placeholder in {Path}", mod.FolderPath);
+            }
+        }
     }
 
     public void StartWatching(string gamePath)

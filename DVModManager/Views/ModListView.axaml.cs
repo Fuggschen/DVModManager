@@ -62,6 +62,20 @@ public partial class ModListView : UserControl
         set => SetValue(PanelProperty, value);
     }
 
+    /// <summary>
+    /// Shows the file drop hint: the whole-panel overlay, or, with <paramref name="groupHint"/>,
+    /// a banner that leaves the highlighted group visible.
+    /// </summary>
+    public void ShowDropHint(bool visible, string? groupHint)
+    {
+        var overlay = this.FindControl<Panel>("DropHintOverlay");
+        var banner  = this.FindControl<Border>("GroupDropBanner");
+        var text    = this.FindControl<TextBlock>("GroupDropBannerText");
+        if (overlay != null) overlay.IsVisible = visible && groupHint == null;
+        if (banner != null)  banner.IsVisible  = visible && groupHint != null;
+        if (text != null && groupHint != null) text.Text = groupHint;
+    }
+
     public bool ShowCompanionButton
     {
         get => GetValue(ShowCompanionButtonProperty);
@@ -120,6 +134,11 @@ public partial class ModListView : UserControl
     {
         if (DataContext is not MainWindowViewModel vm) return;
         var item = (sender as ListBox)?.SelectedItem;
+        // Both lists show the one shared selection. A pick in the other list clears this
+        // list's selection too, and that must not wipe the pick.
+        if (item == null && ((object?)vm.SelectedMod ?? vm.SelectedGroup) is { } current
+            && Mods?.Cast<object>().Contains(current) != true)
+            return;
         if (item is ModGroupHeaderViewModel gvm)
         {
             vm.SelectedGroup = gvm;
@@ -603,6 +622,8 @@ public partial class ModListView : UserControl
             ModItemViewModel mvm        => mvm.GroupId,
             _                           => null
         };
+        // Mods join and leave the updates section on their own, so drops there change nothing
+        if (groupId == ModGroupHeaderViewModel.UpdatesSectionId) return;
         _ = vm.AssignModsToGroupAsync(payload.Select(m => m.Id), groupId);
     }
 

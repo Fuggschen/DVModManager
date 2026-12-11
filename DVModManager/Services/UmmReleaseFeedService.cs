@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DVModManager.Models;
 using Microsoft.Extensions.Logging;
 
@@ -9,23 +10,42 @@ namespace DVModManager.Services;
 /// updater consumes) and returns release candidates sorted by version.
 /// </summary>
 /// <remarks>
-/// Two feeds exist because UMM carries a legacy one alongside the current one;
-/// taking the highest version across both makes the split harmless (the legacy
-/// feed tops out at 0.12.x and its download is only a patch package).
+/// UMM keeps one feed file per release line (Repository_beta_13.json for 0.33.x,
+/// Repository_beta_34.json from 0.34 on), each holding only its newest release.
+/// The files are listed through the GitHub contents API, so a future line is
+/// picked up without a code change.
 /// </remarks>
 public class UmmReleaseFeedService : IUmmReleaseFeedService
 {
-    /// <summary>UMM's published self-update feeds, current first.</summary>
-    public static readonly IReadOnlyList<string> FeedUrls =
+    public const string RawBase = "https://raw.githubusercontent.com/newman55/unity-mod-manager/master/";
+    public const string ContentsApiUrl = "https://api.github.com/repos/newman55/unity-mod-manager/contents/";
+
+    /// <summary>Feed files read when the GitHub API cannot be reached and nothing was listed before.</summary>
+    public static readonly IReadOnlyList<string> FallbackFeedFiles =
     [
-        "https://raw.githubusercontent.com/newman55/unity-mod-manager/master/Repository_beta_13.json",
-        "https://raw.githubusercontent.com/newman55/unity-mod-manager/master/Repository.json"
+        "Repository_beta_34.json",
+        "Repository_beta_13.json"
     ];
+
+    /// <summary>
+    /// Oldest UMM offered or accepted for Derail Valley. UMM's own config only
+    /// asks for 0.27.0, but older loaders do not work with the game. Releases
+    /// below it are dropped, which also drops the legacy Repository.json
+    /// (0.12.7, a patch-only package).
+    /// </summary>
+    public static readonly Version MinimumLoaderVersion = new(0, 27, 3);
+
+    private static readonly Regex FeedFileName = new(@"^Repository(_beta_\d+)?\.json$", RegexOptions.IgnoreCase);
 
     private const string ReleaseId = "UnityModManager";
 
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<UmmReleaseFeedService> _logger;
+
+    // Versions per source, read once per app start. A source that returned
+    // nothing (offline, rate-limited) is read again on the next call.
+    private readonly Dictionary<UmmSource, Task<IReadOnlyList<UmmReleaseInfo>>> _candidates = [];
+    private readonly Lock _candidatesLock = new();
 
     public UmmReleaseFeedService(IHttpClientFactory httpFactory, ILogger<UmmReleaseFeedService> logger)
     {
@@ -33,11 +53,110 @@ public class UmmReleaseFeedService : IUmmReleaseFeedService
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<UmmReleaseInfo>> GetCandidatesAsync(CancellationToken ct = default)
+    public static string FeedUrl(string fileName) => RawBase + fileName;
+
+    /// <summary>NuGet's flat container, where package ids are lower case.</summary>
+    public const string NuGetBase = "https://api.nuget.org/v3-flatcontainer/";
+    public const string NuGetPackageId = "unitymodmanager";
+
+    public static string NuGetVersionsUrl(string packageId) => $"{NuGetBase}{packageId}/index.json";
+
+    public async Task<IReadOnlyList<UmmReleaseInfo>> GetCandidatesAsync(UmmSource source = UmmSource.Official,
+        CancellationToken ct = default)
+    {
+        Task<IReadOnlyList<UmmReleaseInfo>> load;
+        lock (_candidatesLock)
+        {
+            if (!_candidates.TryGetValue(source, out load!))
+            {
+                // Not tied to the caller's token: a closed Settings dialog must not
+                // leave a cancelled read behind for everyone else.
+                load = source == UmmSource.Alternative
+                    ? GetNuGetReleasesAsync(CancellationToken.None)
+                    : GetFeedReleasesAsync(CancellationToken.None);
+                _candidates[source] = load;
+            }
+        }
+
+        IReadOnlyList<UmmReleaseInfo> result;
+        try
+        {
+            result = await load.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            Forget(source, load);
+            throw;
+        }
+
+        if (result.Count == 0)
+            Forget(source, load);
+        return result;
+    }
+
+    private void Forget(UmmSource source, Task<IReadOnlyList<UmmReleaseInfo>> load)
+    {
+        lock (_candidatesLock)
+        {
+            if (_candidates.TryGetValue(source, out var current) && current == load)
+                _candidates.Remove(source);
+        }
+    }
+
+    /// <summary>UMM versions published on NuGet, newest first, down to Derail Valley's minimum.</summary>
+    private async Task<IReadOnlyList<UmmReleaseInfo>> GetNuGetReleasesAsync(CancellationToken ct)
+    {
+        try
+        {
+            var http = _httpFactory.CreateClient("github");
+            var json = await http.GetStringAsync(NuGetVersionsUrl(NuGetPackageId), ct);
+            var result = ParseNuGetVersions(json)
+                .Where(v => ParseVersionOrNull(v) >= MinimumLoaderVersion)
+                .OrderByDescending(ParseVersionOrNull)
+                .Select(v => new UmmReleaseInfo { Version = v, Source = UmmSource.Alternative })
+                .ToList();
+            _logger.LogInformation("UMM versions on NuGet: {Versions}",
+                result.Count == 0 ? "none" : string.Join(", ", result.Select(r => r.Version)));
+            return result;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not list the UMM versions on NuGet");
+            return [];
+        }
+    }
+
+    /// <summary>Release versions from a NuGet flat-container index; prereleases are left out.</summary>
+    public static IReadOnlyList<string> ParseNuGetVersions(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("versions", out var versions)
+                || versions.ValueKind != JsonValueKind.Array)
+                return [];
+            return versions.EnumerateArray()
+                .Where(v => v.ValueKind == JsonValueKind.String)
+                .Select(v => v.GetString()!)
+                .Where(v => !v.Contains('-') && ParseVersionOrNull(v) != null)
+                .ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private async Task<IReadOnlyList<UmmReleaseInfo>> GetFeedReleasesAsync(CancellationToken ct)
     {
         var releases = new List<UmmReleaseInfo>();
 
-        foreach (var feedUrl in FeedUrls)
+        foreach (var feedUrl in (await DiscoverFeedFilesAsync(ct)).Select(FeedUrl))
         {
             try
             {
@@ -56,9 +175,85 @@ public class UmmReleaseFeedService : IUmmReleaseFeedService
             }
         }
 
-        return releases
-            .OrderByDescending(r => ParseVersionOrNull(r.Version) ?? new Version(0, 0))
+        var tooOld = releases.Where(r => ParseVersionOrNull(r.Version) < MinimumLoaderVersion).ToList();
+        if (tooOld.Count > 0)
+            _logger.LogInformation("Skipping UMM {Versions}, older than the minimum {Minimum} for Derail Valley",
+                string.Join(", ", tooOld.Select(r => r.Version)), MinimumLoaderVersion);
+
+        var result = releases
+            .Except(tooOld)
+            .OrderByDescending(r => ParseVersionOrNull(r.Version))
+            .DistinctBy(r => ParseVersionOrNull(r.Version))
             .ToList();
+        _logger.LogInformation("UMM versions in the feeds: {Versions}",
+            result.Count == 0 ? "none" : string.Join(", ", result.Select(r => r.Version)));
+        return result;
+    }
+
+    /// <summary>
+    /// Names of UMM's feed files in its repository root. Falls back to the last
+    /// listing, then to <see cref="FallbackFeedFiles"/>, when the API fails.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> DiscoverFeedFilesAsync(CancellationToken ct)
+    {
+        try
+        {
+            var http = _httpFactory.CreateClient("github");
+            using var response = await http.GetAsync(ContentsApiUrl, ct);
+            if (response.IsSuccessStatusCode)
+            {
+                var files = ParseRepoListing(await response.Content.ReadAsStringAsync(ct));
+                if (files.Count > 0)
+                {
+                    _logger.LogInformation("UMM feed files: {Files}", string.Join(", ", files));
+                    return files;
+                }
+                _logger.LogWarning("The UMM repository listing holds no feed files");
+            }
+            else
+            {
+                var reset = response.Headers.TryGetValues("X-RateLimit-Reset", out var values)
+                    && long.TryParse(values.FirstOrDefault(), out var epoch)
+                        ? DateTimeOffset.FromUnixTimeSeconds(epoch).ToLocalTime().ToString("T")
+                        : "unknown";
+                _logger.LogWarning("Could not list the UMM feed files: HTTP {Status}, rate limit resets at {Reset}",
+                    (int)response.StatusCode, reset);
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not list the UMM feed files");
+        }
+
+        _logger.LogInformation("Using the built-in UMM feed files: {Files}", string.Join(", ", FallbackFeedFiles));
+        return FallbackFeedFiles;
+    }
+
+    /// <summary>
+    /// Feed file names from a GitHub contents API listing. Only names are taken
+    /// from the response; URLs are always built from <see cref="RawBase"/>.
+    /// </summary>
+    public static IReadOnlyList<string> ParseRepoListing(string json)
+    {
+        var result = new List<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var name = GetString(item, "name");
+                var type = GetString(item, "type");
+                if (name != null && type == "file" && FeedFileName.IsMatch(name))
+                    result.Add(name);
+            }
+        }
+        catch (JsonException)
+        {
+            // Not a listing
+        }
+        return result;
     }
 
     /// <summary>

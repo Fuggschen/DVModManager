@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using DVModManager.Helpers;
 using Microsoft.Extensions.Logging;
 
 namespace DVModManager.Services;
@@ -104,7 +105,7 @@ public class ManagerUpdateService : IManagerUpdateService
             {
                 var entry = archive.GetEntry(ExecutableName)
                     ?? throw new InvalidDataException($"Update package does not contain {ExecutableName} at its root.");
-                entry.ExtractToFile(Path.Combine(stagedDir, ExecutableName));
+                ZipExtraction.ExtractEntry(entry, Path.Combine(stagedDir, ExecutableName));
             }
             File.Delete(zipPath);
 

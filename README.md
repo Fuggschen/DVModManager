@@ -119,14 +119,19 @@ You can:
 - Apply a saved profile
 - Import/export profiles as JSON
 - Export a profile as a self-contained ZIP modpack (bundles all mod files alongside the profile)
-- Import a modpack ZIP via the **Install** button — the app shows the full mod list and a security warning before importing; profile names are deduplicated automatically
+- Import a modpack ZIP via the **Install** button; the app shows a security warning before anything is extracted
 - Delete profiles you no longer need
 
-Applying a profile can trigger:
+When an imported profile has the name of an existing one, you choose to overwrite it or save the import as a new profile. After the import the app asks whether to activate the profile right away.
+
+Before a profile is applied, an overview lists every change. Nothing happens until you press **Apply**:
 
 - Activations/deactivations
-- Version rollbacks (if required and available)
-- Download missing mods (if Repository is defined in `Info.json`)
+- Downloads of missing mods (if Repository is defined in `Info.json`)
+- Version changes to the version the profile pins, each of which you can untick to keep the installed version
+- Mods that cannot be downloaded automatically, with a link to their Nexus page when the profile knows it
+
+Mods that are still missing after applying stay in the mod list as a placeholder with a red dot until you install them. Profiles also store each mod's display name and Nexus mod ID, so a missing mod is easy to find.
 
 > **Redistribution note:** When exporting a ZIP modpack the app reminds you that most mods do not permit redistribution on third-party sites. Share modpack ZIPs only within the limits of each mod's licence.
 

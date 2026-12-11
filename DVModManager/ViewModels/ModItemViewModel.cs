@@ -6,7 +6,11 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DVModManager.ViewModels;
 
-public record DependencyDisplayItem(string Requirement, bool IsMissing);
+/// <summary>A mod that requires the selected one. <paramref name="Label"/> already marks inactive mods.</summary>
+public record RequiredByDisplayItem(string Label, bool IsActive);
+
+/// <summary>A requirement of the selected mod. <paramref name="Label"/> already says what is wrong when it is not met.</summary>
+public record RequiresDisplayItem(string Label, bool IsMet);
 
 public partial class ModItemViewModel : ViewModelBase, IDisposable
 {
@@ -67,7 +71,8 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private ModState _state;
     [ObservableProperty] private bool _hasUpdate;
     [ObservableProperty] private string? _updateVersion;
-    [ObservableProperty] private bool _hasMissingDependency;
+    /// <summary>True while a file drag hovers the group this mod is in.</summary>
+    [ObservableProperty] private bool _isDropTarget;
     [ObservableProperty] private bool _hasMetadata;
     [ObservableProperty] private string? _homePage;
     [ObservableProperty] private string? _repository;
@@ -82,17 +87,15 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     /// <summary>True when the mod is in the active folder but disabled in the in-game UMM window.</summary>
     public bool ShowUmmDisabledBadge => IsActive && !UmmEnabled && !IsMissing;
 
+    /// <summary>How the Multiplayer mod treats this mod; null hides the badges (Multiplayer not installed).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsClientOnly), nameof(IsHostOnly))]
+    private MultiplayerCompatibility? _multiplayerSide;
+
+    public bool IsClientOnly => MultiplayerSide == MultiplayerCompatibility.Client;
+    public bool IsHostOnly => MultiplayerSide == MultiplayerCompatibility.Host;
+
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(ShowUmmDisabledBadge));
-
-    /// <summary>IDs of requirements that are actually missing (for display highlighting).</summary>
-    public HashSet<string> MissingDependencyIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Requirements paired with their missing status for display.</summary>
-    public List<DependencyDisplayItem> DisplayRequirements =>
-        Requirements.Select(r => new DependencyDisplayItem(r, MissingDependencyIds.Contains(r))).ToList();
-
-    /// <summary>Notifies the UI that DisplayRequirements has changed.</summary>
-    public void RefreshDisplayRequirements() => OnPropertyChanged(nameof(DisplayRequirements));
 
     /// <summary>Set by ApplyGroupedFilters to indicate which group this item belongs to.</summary>
     public string? GroupId { get; set; }
@@ -104,6 +107,9 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     public bool IsMissing { get; private set; }
 
     public ModInfo ModInfo => _modInfo;
+
+    /// <summary>True when the folder only holds a placeholder.json for a profile mod.</summary>
+    public bool IsPlaceholder => _modInfo.IsPlaceholder;
 
     private string LocalizeStatus(string key, string fallback, params object?[] args)
     {
@@ -123,6 +129,7 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
         ModState.MissingDependency => LocalizeStatus("modstate.missing_dependency", "Missing dependency"),
         ModState.NoMetadata        => LocalizeStatus("modstate.no_metadata", "No metadata"),
         ModState.Missing           => LocalizeStatus("modstate.missing", "Missing — not found on disk"),
+        ModState.Placeholder       => LocalizeStatus("modstate.placeholder", "Not installed"),
         ModState.Active            => LocalizeStatus("modstate.active", "Active"),
         _                          => LocalizeStatus("modstate.inactive", "Inactive")
     };
@@ -139,7 +146,7 @@ public partial class ModItemViewModel : ViewModelBase, IDisposable
     {
         ModState.Active          => new SolidColorBrush(Color.Parse("#2ecc71")),
         ModState.UpdateAvailable => new SolidColorBrush(Color.Parse("#f39c12")),
-        ModState.MissingDependency or ModState.NoMetadata or ModState.Missing
+        ModState.MissingDependency or ModState.NoMetadata or ModState.Missing or ModState.Placeholder
                                  => new SolidColorBrush(Color.Parse("#e74c3c")),
         _                        => new SolidColorBrush(Color.Parse("#7f8c8d"))
     };

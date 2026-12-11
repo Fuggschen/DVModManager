@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DVModManager.Models;
 using DVModManager.Services;
+using Microsoft.Extensions.Logging;
 
 namespace DVModManager.ViewModels;
 
@@ -12,23 +13,45 @@ public partial class ProfileViewModel : ViewModelBase
     private readonly IDialogService _dialogService;
     private readonly ISettingsService _settings;
     private readonly ILocalizationService _loc;
+    private readonly ILogger<ProfileViewModel> _logger;
     private string _profilesPath = "";
 
     [ObservableProperty] private ObservableCollection<ModProfile> _profiles = [];
     [ObservableProperty] private ModProfile? _selectedProfile;
     [ObservableProperty] private string _newProfileName = "";
 
+    /// <summary>Name of the modpack being imported, shown as a pending row until it is saved.</summary>
+    [ObservableProperty] private string? _importingProfileName;
+    [ObservableProperty] private bool _isImporting;
+
     public bool Applied { get; private set; }
     public string? AppliedProfileName { get; private set; }
 
     public event EventHandler<string>? ProfileApplyRequested;
 
-    /// <summary>Mods installed here, set by the caller before the dialog opens.</summary>
-    public IReadOnlyList<ModInfo> CurrentMods { get; set; } = [];
+    /// <summary>
+    /// Imports a profile file and returns its name when the user wants it activated.
+    /// Set by the caller before the dialog opens, so every import entry point behaves the same.
+    /// The second argument is called with the profile's final name once a long import starts.
+    /// </summary>
+    public Func<string, Action<string>, Task<string?>>? ImportProfileFile { get; set; }
+
+    /// <summary>
+    /// Lets the user pick a game save and stores a profile from it. Returns the new profile's name,
+    /// or null when none was created. Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<Task<string?>>? CreateProfileFromSave { get; set; }
+
+    /// <summary>
+    /// Asks for a new name for the named profile and renames it. Returns the new name, or null
+    /// when nothing was renamed. Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<string, Task<string?>>? RenameProfile { get; set; }
 
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
-        ISettingsService settings, ILocalizationService loc)
+        ISettingsService settings, ILocalizationService loc, ILogger<ProfileViewModel> logger)
     {
+        _logger = logger;
         _profileService = profileService;
         _dialogService = dialogService;
         _settings = settings;
@@ -63,11 +86,27 @@ public partial class ProfileViewModel : ViewModelBase
         var confirmed = await _dialogService.ConfirmAsync(
             _loc.GetString("dialog.delete_profile_title"),
             _loc.GetString("dialog.delete_profile_message", SelectedProfile.Name));
-        if (!confirmed) return;
+        if (!confirmed)
+        {
+            _logger.LogInformation("Deleting profile {Name} cancelled", SelectedProfile.Name);
+            return;
+        }
 
         await _profileService.DeleteProfileAsync(SelectedProfile.Name, _profilesPath);
         Profiles.Remove(SelectedProfile);
         SelectedProfile = null;
+    }
+
+    [RelayCommand]
+    private async Task RenameSelectedAsync()
+    {
+        if (SelectedProfile == null || RenameProfile == null) return;
+
+        var renamed = await RenameProfile(SelectedProfile.Name);
+        if (renamed == null) return;
+
+        await LoadProfilesAsync(_profilesPath);
+        SelectedProfile = Profiles.FirstOrDefault(p => p.Name == renamed);
     }
 
     [RelayCommand]
@@ -76,64 +115,129 @@ public partial class ProfileViewModel : ViewModelBase
         if (SelectedProfile == null) return;
 
         var exportTitle = _loc.GetString("export.choose_format.title");
-        var choice = await _dialogService.ShowExportOptionsAsync(exportTitle);
+        var (choice, includeSettings) = await _dialogService.ShowExportOptionsAsync(exportTitle);
 
-        if (choice == ExportOption.Cancel) return;
+        if (choice == ExportOption.Cancel)
+        {
+            LogExportCancelled("format choice");
+            return;
+        }
 
-        if (choice == ExportOption.Json)
+        if (choice == ExportOption.Json && !includeSettings)
         {
             var path = await _dialogService.SaveFileAsync(exportTitle,
                 _loc.GetString("file.filter.json_profile"), ["json"], SelectedProfile.Name + ".json");
-            if (path == null) return;
+            if (path == null)
+            {
+                LogExportCancelled("file selection");
+                return;
+            }
             await _profileService.ExportProfileAsync(SelectedProfile, path);
             return;
         }
 
-        // ZIP
-        var confirmed = await _dialogService.ConfirmAsync(
-            _loc.GetString("export.zip_warning.title"),
-            _loc.GetString("export.zip_warning.message"));
-        if (!confirmed) return;
-
         var gamePath = _settings.Settings.GamePath;
         if (string.IsNullOrEmpty(gamePath)) return;
 
-        var zipPath = await _dialogService.SaveFileAsync(exportTitle,
-            _loc.GetString("file.filter.zip_modpack"), ["zip"], SelectedProfile.Name + ".zip");
-        if (zipPath == null) return;
+        // ZIP: a modpack with the mods the user picks, or a JSON export that carries settings
+        // (profile.json + config/ only). profile.json lists every mod either way.
+        IReadOnlySet<string> bundled = new HashSet<string>();
+        if (choice == ExportOption.Zip && SelectedProfile.Mods.Count > 0)
+        {
+            var selected = await _dialogService.ShowZipModSelectionAsync(
+                _profileService.GetZipExportCandidates(SelectedProfile, gamePath));
+            if (selected == null)
+            {
+                LogExportCancelled("mod selection");
+                return;
+            }
+            bundled = selected;
+        }
 
-        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath);
+        if (bundled.Count > 0)
+        {
+            var confirmed = await _dialogService.ConfirmAsync(
+                _loc.GetString("export.zip_warning.title"),
+                _loc.GetString("export.zip_warning.message"));
+            if (!confirmed)
+            {
+                LogExportCancelled("bundling warning");
+                return;
+            }
+        }
+
+        var filter = bundled.Count == 0 && includeSettings ? "file.filter.zip_profile_settings" : "file.filter.zip_modpack";
+        var zipPath = await _dialogService.SaveFileAsync(exportTitle, _loc.GetString(filter),
+            ["zip"], SelectedProfile.Name + ".zip");
+        if (zipPath == null)
+        {
+            LogExportCancelled("file selection");
+            return;
+        }
+
+        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath,
+            includeMods: bundled.Count > 0, includeSettings, bundled);
+    }
+
+    private void LogExportCancelled(string step) =>
+        _logger.LogInformation("Export of profile {Name} cancelled at the {Step}", SelectedProfile?.Name, step);
+
+    [RelayCommand]
+    private async Task ImportAsync(Avalonia.Controls.Window dialog)
+    {
+        if (ImportProfileFile == null) return;
+
+        var path = await _dialogService.OpenFileAsync(
+            _loc.GetString("dialog.import_profile"),
+            _loc.GetString("file.filter.profile_or_modpack"), ["json", "zip"]);
+        if (path == null)
+        {
+            _logger.LogInformation("Profile import cancelled at the file selection");
+            return;
+        }
+
+        string? toActivate;
+        IsImporting = true;
+        try
+        {
+            toActivate = await ImportProfileFile(path, name => ImportingProfileName = name);
+        }
+        finally
+        {
+            ImportingProfileName = null;
+            IsImporting = false;
+        }
+        await LoadProfilesAsync(_profilesPath);
+        if (toActivate == null) return;
+
+        // Same hand-off as the Apply button: the main window applies once the dialog is closed.
+        AppliedProfileName = toActivate;
+        Applied = true;
+        ProfileApplyRequested?.Invoke(this, toActivate);
+        dialog.Close();
     }
 
     [RelayCommand]
-    private async Task ImportAsync()
+    private async Task ImportFromSaveAsync()
     {
-        var path = await _dialogService.OpenFileAsync(
-            _loc.GetString("dialog.import_profile"),
-            _loc.GetString("file.filter.json_profile"), ["json"]);
-        if (path == null) return;
+        if (CreateProfileFromSave == null) return;
 
+        string? created;
+        IsImporting = true;
         try
         {
-            var profile = await _profileService.ImportProfileAsync(path);
-
-            // Surfaces mods missing here with no download link, which were previously skipped silently.
-            var previewItems = _profileService.BuildImportPreview(profile, CurrentMods);
-            var imported = await _dialogService.ShowProfileImportPreviewAsync(
-                _loc.GetString("import.preview.title"), profile, previewItems, showSecurityWarning: false);
-            if (imported == null) return;
-
-            // Uniquify the name so an existing profile of the same name is never
-            // silently overwritten (H7).
-            var uniqueName = await _profileService.GetUniqueProfileNameAsync(imported.Name, _profilesPath);
-            imported.Name = uniqueName;
-            await _profileService.SaveProfileAsync(imported, _profilesPath);
-            await LoadProfilesAsync(_profilesPath);
+            created = await CreateProfileFromSave();
         }
-        catch (Exception ex)
+        finally
         {
-            await _dialogService.ShowMessageAsync(_loc.GetString("dialog.import_failed"), ex.Message);
+            IsImporting = false;
         }
+        if (created == null) return;
+
+        // Selected only: the user applies it when they want to.
+        await LoadProfilesAsync(_profilesPath);
+        SelectedProfile = Profiles.FirstOrDefault(p =>
+            string.Equals(p.Name, created, StringComparison.OrdinalIgnoreCase));
     }
 
     [RelayCommand]
