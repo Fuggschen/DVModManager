@@ -634,6 +634,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         await _settings.SaveAsync();
         ApplyGroupedFilters();
+        ClearChecks();
     }
 
     public async Task RemoveMissingModFromGroupAsync(string modId)
@@ -750,6 +751,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusMessage = missingDeps.Count > 0
                 ? _localization.GetString("status.activated_simple_missing_deps", activated, checkedTargets.Count, string.Join("; ", missingDeps))
                 : _localization.GetString("status.activated_simple", activated, checkedTargets.Count);
+            ClearChecks();
             return;
         }
 
@@ -792,6 +794,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusMessage = missingDeps.Count > 0
                 ? _localization.GetString("status.activated_simple_missing_deps", activated, targets.Count, string.Join("; ", missingDeps))
                 : _localization.GetString("status.activated_count", activated, targets.Count, group.Name);
+            ClearChecks();
             return;
         }
 
@@ -815,6 +818,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusMessage = activatedAnyway.Count > 0
                 ? _localization.GetString("status.activated", displayName)
                 : _localization.GetString("status.missing_dependencies", displayName, string.Join(", ", trulyMissing));
+            ClearChecks();
             return;
         }
 
@@ -833,6 +837,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             StatusMessage = _localization.GetString("status.activation_failed", displayName);
         }
+        ClearChecks();
     }
 
     [RelayCommand(CanExecute = nameof(CanModify))]
@@ -852,6 +857,7 @@ public partial class MainWindowViewModel : ViewModelBase
             ClearBusy();
             _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, toDeactivate.Count);
             StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count);
+            ClearChecks();
             return;
         }
 
@@ -873,6 +879,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusMessage = toDeactivate.Count > targets.Count
                 ? _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count)
                 : _localization.GetString("status.deactivated_count", deactivated, toDeactivate.Count, group.Name);
+            ClearChecks();
             return;
         }
 
@@ -894,6 +901,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 ClearBusy();
                 _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, toDeactivate.Count);
                 StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, toDeactivate.Count);
+                ClearChecks();
                 return;
             }
         }
@@ -913,6 +921,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             StatusMessage = _localization.GetString("status.deactivation_failed", dn);
         }
+        ClearChecks();
     }
 
     [RelayCommand(CanExecute = nameof(CanModify))]
@@ -1273,6 +1282,7 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusMessage = missingDeps.Count > 0
             ? _localization.GetString("status.activated_simple_missing_deps", activated, mods.Count, string.Join("; ", missingDeps))
             : _localization.GetString("status.activated_simple", activated, mods.Count);
+        ClearChecks();
     }
 
     /// <summary>
@@ -1312,6 +1322,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         _logger.LogInformation("Deactivated {Done} of {Count} mod(s)", deactivated, mods.Count);
         StatusMessage = _localization.GetString("status.deactivated_simple", deactivated, mods.Count);
+        ClearChecks();
     }
 
     /// <summary>
@@ -3342,6 +3353,16 @@ public partial class MainWindowViewModel : ViewModelBase
         PanelActiveHeader = _localization.GetString("panel.active");
         UpdateAppVersionLabel();
         UpdateRequirementState();
+    }
+
+    /// <summary>
+    /// Unchecks every mod. Rows keep their check when they move between lists, so without
+    /// this the next action would take the mods of the previous one along.
+    /// </summary>
+    private void ClearChecks()
+    {
+        foreach (var mod in AvailableMods.Concat(ActiveMods))
+            mod.IsChecked = false;
     }
 
     private void MoveToActive(ModItemViewModel vm)
