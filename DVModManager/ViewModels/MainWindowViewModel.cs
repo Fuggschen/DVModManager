@@ -3647,6 +3647,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
         _logger.LogInformation("Updating the manager from {Current} to {Version}", AppVersion, LatestManagerVersion);
         SetBusy(_localization.GetString("busy.manager_update_downloading", 0));
+        // The busy indicator shows the progress, a second copy in the status text would stay at 0%
+        StatusMessage = "";
         var applied = false;
         try
         {
