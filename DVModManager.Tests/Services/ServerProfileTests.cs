@@ -194,7 +194,7 @@ public class ServerProfileTests
     }
 
     [Fact]
-    public void ActiveClientAndHostMods_StayActive_Unpinned()
+    public void ActiveClientMods_StayActive_Unpinned_HostModsTurnOff()
     {
         var result = Build(Server(),
         [
@@ -206,7 +206,7 @@ public class ServerProfileTests
         var companion = Entry(result, "DVModProfiles");
         Assert.True(companion.IsActive);
         Assert.Equal("", companion.Version);
-        Assert.True(Entry(result, "BookletOrganizer").IsActive);
+        Assert.DoesNotContain(result.Profile.Mods, e => e.ModId == "BookletOrganizer");
         Assert.DoesNotContain(result.Profile.Mods, e => e.ModId == "RuntimeUnityEditor");
 
         // Listed after the server's mods, marked with their side
@@ -214,7 +214,7 @@ public class ServerProfileTests
         Assert.Equal(ServerModState.Kept, kept.State);
         Assert.Equal("1.2.0", kept.InstalledVersion);
         Assert.Equal(MultiplayerCompatibility.Client, kept.Compatibility);
-        Assert.Equal(MultiplayerCompatibility.Host, Status(result, "BookletOrganizer").Compatibility);
+        Assert.DoesNotContain(result.Mods, s => s.ModId == "BookletOrganizer");
         Assert.DoesNotContain(result.Mods, s => s.ModId == "RuntimeUnityEditor");
     }
 

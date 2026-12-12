@@ -643,7 +643,7 @@ public class ProfileService : IProfileService
                 Side(copy ?? new ModInfo { Id = mod.Id })));
         }
 
-        // The Multiplayer mod never compares these with the host, so they keep running.
+        // The Multiplayer mod never compares client-only mods with the host, so they keep running.
         // Unpinned, so applying the profile leaves their version alone.
         var requiredIds = required.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in installed.Values.Where(m =>

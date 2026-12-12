@@ -36,7 +36,10 @@ public static class MultiplayerCompatibilityRules
         Classify(mod, multiplayerList) is MultiplayerCompatibility.Undefined or MultiplayerCompatibility.All
             or MultiplayerCompatibility.Incompatible;
 
-    /// <summary>True when the mod can stay as it is on a client, whatever the host runs.</summary>
+    /// <summary>
+    /// True when the mod can stay on for a client, whatever the host runs. Host-only mods
+    /// pass the Multiplayer mod's check too, but they do nothing on a client.
+    /// </summary>
     public static bool IsClientSafe(ModInfo mod, IReadOnlyDictionary<string, MultiplayerCompatibility>? multiplayerList) =>
-        !MustMatchHost(mod, multiplayerList);
+        Classify(mod, multiplayerList) == MultiplayerCompatibility.Client;
 }
