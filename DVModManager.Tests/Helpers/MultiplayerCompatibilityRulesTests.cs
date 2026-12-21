@@ -74,9 +74,9 @@ public class MultiplayerCompatibilityRulesTests
     [InlineData("Undefined", false)]
     [InlineData("All", false)]
     [InlineData("Incompatible", false)]
-    [InlineData("Host", true)]
+    [InlineData("Host", false)]
     [InlineData("Client", true)]
-    public void IsClientSafe_OnlyForHostAndClientMods(string value, bool expected)
+    public void IsClientSafe_OnlyForClientMods(string value, bool expected)
     {
         Assert.Equal(expected, MultiplayerCompatibilityRules.IsClientSafe(Mod("SomeMod", value), List));
     }

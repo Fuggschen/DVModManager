@@ -292,7 +292,7 @@ public class DialogService : IDialogService
         };
     }
 
-    public async Task<ExportChoice> ShowExportOptionsAsync(string title)
+    public async Task<ExportChoice> ShowExportOptionsAsync(string title, bool showMultiplayerOptions)
     {
         var owner = GetDialogOwner();
         if (owner == null) return new ExportChoice(ExportOption.Cancel, false);
@@ -317,6 +317,15 @@ public class DialogService : IDialogService
         };
         var settingsOption = new StackPanel { Spacing = 2, Children = { settingsBox, settingsHint } };
 
+        var clientBox = new CheckBox { Content = _loc.GetString("export.include_client_mods"), IsChecked = true };
+        var hostBox = new CheckBox { Content = _loc.GetString("export.include_host_mods"), IsChecked = true };
+        var multiplayerOptions = new StackPanel
+        {
+            Spacing = 2,
+            IsVisible = showMultiplayerOptions,
+            Children = { clientBox, hostBox }
+        };
+
         var buttons = new StackPanel
         {
             Orientation = Avalonia.Layout.Orientation.Horizontal,
@@ -336,7 +345,7 @@ public class DialogService : IDialogService
             {
                 Margin = new Avalonia.Thickness(20),
                 Spacing = 16,
-                Children = { settingsOption, buttons }
+                Children = { settingsOption, multiplayerOptions, buttons }
             }
         };
 
@@ -344,7 +353,9 @@ public class DialogService : IDialogService
         _ = dialog.ShowDialog(owner);
         var result = await tcs.Task;
         if (dialog.IsVisible) dialog.Close();
-        return new ExportChoice(result, settingsBox.IsChecked == true);
+        return new ExportChoice(result, settingsBox.IsChecked == true,
+            !showMultiplayerOptions || clientBox.IsChecked == true,
+            !showMultiplayerOptions || hostBox.IsChecked == true);
     }
 
     public async Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods)

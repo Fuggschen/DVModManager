@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DVModManager.Models;
 
 namespace DVModManager.Helpers;
@@ -22,25 +23,26 @@ public record RequirementStatus(string RequiredId, string? MinVersion, ModInfo? 
 /// </summary>
 public static class ModRequirements
 {
+    // Same pattern UMM uses in ModEntry, so a requirement means here what it means in the game.
+    // Only a three-part version splits: "FPD-4" and "DE4-750" are whole mod ids.
+    private static readonly Regex RequirementPattern = new(@"(.*)-(\d+\.\d+\.\d+).*");
+
     /// <summary>
-    /// Parses a UMM requirement string. Format: "ModId" or "ModId-Version".
-    /// The version is appended after the last hyphen that precedes a digit.
+    /// Parses a UMM requirement string the way UMM does: "ModId-X.Y.Z" names a minimum
+    /// version, anything else is a mod id.
     /// </summary>
     public static void ParseRequirement(string requirement, out string modId, out string? minVersion)
     {
+        var match = RequirementPattern.Match(requirement);
+        if (match.Success)
+        {
+            modId = match.Groups[1].Value;
+            minVersion = match.Groups[2].Value;
+            return;
+        }
+
         modId = requirement;
         minVersion = null;
-
-        // Find the last '-' followed by a digit (version separator)
-        for (int i = requirement.Length - 1; i > 0; i--)
-        {
-            if (requirement[i] == '-' && i + 1 < requirement.Length && char.IsDigit(requirement[i + 1]))
-            {
-                modId = requirement[..i];
-                minVersion = requirement[(i + 1)..];
-                return;
-            }
-        }
     }
 
     /// <summary>

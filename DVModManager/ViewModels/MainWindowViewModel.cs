@@ -2741,6 +2741,7 @@ public partial class MainWindowViewModel : ViewModelBase
         vm.ImportProfileFile = (path, onImportStarted) => ImportProfileFileAsync(path, onImportStarted);
         vm.CreateProfileFromSave = CreateProfileFromSaveAsync;
         vm.RenameProfile = RenameProfileAsync;
+        vm.InstalledMods = AllModInfos;
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 
@@ -3539,7 +3540,9 @@ public partial class MainWindowViewModel : ViewModelBase
         IsBusy = true;
         DeleteCachedVersionCommand.NotifyCanExecuteChanged();
         BusyMessage = message;
-        StatusMessage = message;
+        // The busy indicator shows the progress. A copy here would keep the first message
+        // while the busy indicator moves on.
+        StatusMessage = "";
         ActivateSelectedModCommand.NotifyCanExecuteChanged();
         DeactivateSelectedModCommand.NotifyCanExecuteChanged();
         RemoveSelectedModCommand.NotifyCanExecuteChanged();
