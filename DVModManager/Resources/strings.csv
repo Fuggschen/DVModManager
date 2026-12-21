@@ -164,6 +164,8 @@ export.zip_warning.title,Redistribution Warning,Weitergabe-Warnung,Avertissement
 export.zip_warning.message,"Most mods do not allow redistribution on other sites. This tool takes no responsibility for unauthorized sharing.","Die meisten Mods erlauben keine Weitergabe auf anderen Seiten. Dieses Tool übernimmt keine Verantwortung für unerlaubtes Teilen.","La plupart des mods n'autorisent pas la redistribution sur d'autres sites. Cet outil décline toute responsabilité en cas de partage non autorisé.",
 export.include_settings,Include mod settings,Mod-Einstellungen einschließen,Inclure les réglages des mods,
 export.include_settings_hint,Adds each mod's Settings.xml to the export.,Fügt die Settings.xml jeder Mod dem Export hinzu.,Ajoute le Settings.xml de chaque mod à l'export.,
+export.include_client_mods,Include client-side mods,Clientseitige Mods einschließen,Inclure les mods côté client,
+export.include_host_mods,Include host-side mods,Hostseitige Mods einschließen,Inclure les mods côté hôte,
 export.mods.title,Mods in the ZIP,Mods in der ZIP,Mods dans le ZIP,
 export.mods.message,Ticked mods go into the ZIP. Unticked mods will get downloaded after import and apply.,Angehakte Mods kommen in die ZIP. Nicht angehakte Mods werden nach Import und Anwenden heruntergeladen.,Les mods cochés vont dans le ZIP. Les mods non cochés seront téléchargés après l'import et l'application.,
 export.mods.select_all,Select all,Alle auswählen,Tout sélectionner,

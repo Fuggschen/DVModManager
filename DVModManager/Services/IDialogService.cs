@@ -6,7 +6,8 @@ namespace DVModManager.Services;
 public enum ExportOption { Json, Zip, Cancel }
 
 /// <param name="IncludeSettings">Whether each mod's Settings.xml goes into the export.</param>
-public record ExportChoice(ExportOption Option, bool IncludeSettings);
+public record ExportChoice(ExportOption Option, bool IncludeSettings,
+    bool IncludeClientMods = true, bool IncludeHostMods = true);
 
 public enum ImportConflictChoice { Overwrite, SaveAsNew, Cancel }
 
@@ -28,7 +29,8 @@ public interface IDialogService
     /// <summary>Shows a list of failed downloads with "Open on Nexus" and "Cancel" buttons. Returns true if the user chose "Open on Nexus".</summary>
     Task<bool> ShowFailedDownloadsAsync(string title, IReadOnlyList<(string ModId, string? HomePageUrl)> failedMods);
     /// <summary>Shows export format choice (JSON, ZIP, or Cancel) and whether to include mod settings.</summary>
-    Task<ExportChoice> ShowExportOptionsAsync(string title);
+    /// <param name="showMultiplayerOptions">Shows the client-only and host-only mod checkboxes.</param>
+    Task<ExportChoice> ShowExportOptionsAsync(string title, bool showMultiplayerOptions);
     /// <summary>
     /// Lists installed mods whose settings a modpack would replace, one checkbox each, all unticked.
     /// Returns the ids the user ticked, or null if the import was cancelled.

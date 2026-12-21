@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DVModManager.Helpers;
 using DVModManager.Models;
 using DVModManager.Services;
 using Microsoft.Extensions.Logging;
@@ -47,6 +48,12 @@ public partial class ProfileViewModel : ViewModelBase
     /// when nothing was renamed. Set by the caller before the dialog opens.
     /// </summary>
     public Func<string, Task<string?>>? RenameProfile { get; set; }
+
+    /// <summary>
+    /// The installed mods, used to leave client-only or host-only mods out of an export.
+    /// Set by the caller before the dialog opens.
+    /// </summary>
+    public Func<IReadOnlyList<ModInfo>>? InstalledMods { get; set; }
 
     public ProfileViewModel(IProfileService profileService, IDialogService dialogService,
         ISettingsService settings, ILocalizationService loc, ILogger<ProfileViewModel> logger)
@@ -114,8 +121,12 @@ public partial class ProfileViewModel : ViewModelBase
     {
         if (SelectedProfile == null) return;
 
+        var installed = InstalledMods?.Invoke() ?? [];
+        var multiplayerList = MultiplayerCompatibilityCatalog.ForInstalled(installed);
+
         var exportTitle = _loc.GetString("export.choose_format.title");
-        var (choice, includeSettings) = await _dialogService.ShowExportOptionsAsync(exportTitle);
+        var (choice, includeSettings, includeClient, includeHost) =
+            await _dialogService.ShowExportOptionsAsync(exportTitle, multiplayerList != null);
 
         if (choice == ExportOption.Cancel)
         {
@@ -123,16 +134,20 @@ public partial class ProfileViewModel : ViewModelBase
             return;
         }
 
+        var profile = multiplayerList != null && !(includeClient && includeHost)
+            ? ProfileExportFilter.Apply(SelectedProfile, installed, multiplayerList, includeClient, includeHost)
+            : SelectedProfile;
+
         if (choice == ExportOption.Json && !includeSettings)
         {
             var path = await _dialogService.SaveFileAsync(exportTitle,
-                _loc.GetString("file.filter.json_profile"), ["json"], SelectedProfile.Name + ".json");
+                _loc.GetString("file.filter.json_profile"), ["json"], profile.Name + ".json");
             if (path == null)
             {
                 LogExportCancelled("file selection");
                 return;
             }
-            await _profileService.ExportProfileAsync(SelectedProfile, path);
+            await _profileService.ExportProfileAsync(profile, path);
             return;
         }
 
@@ -142,10 +157,10 @@ public partial class ProfileViewModel : ViewModelBase
         // ZIP: a modpack with the mods the user picks, or a JSON export that carries settings
         // (profile.json + config/ only). profile.json lists every mod either way.
         IReadOnlySet<string> bundled = new HashSet<string>();
-        if (choice == ExportOption.Zip && SelectedProfile.Mods.Count > 0)
+        if (choice == ExportOption.Zip && profile.Mods.Count > 0)
         {
             var selected = await _dialogService.ShowZipModSelectionAsync(
-                _profileService.GetZipExportCandidates(SelectedProfile, gamePath));
+                _profileService.GetZipExportCandidates(profile, gamePath));
             if (selected == null)
             {
                 LogExportCancelled("mod selection");
@@ -168,14 +183,14 @@ public partial class ProfileViewModel : ViewModelBase
 
         var filter = bundled.Count == 0 && includeSettings ? "file.filter.zip_profile_settings" : "file.filter.zip_modpack";
         var zipPath = await _dialogService.SaveFileAsync(exportTitle, _loc.GetString(filter),
-            ["zip"], SelectedProfile.Name + ".zip");
+            ["zip"], profile.Name + ".zip");
         if (zipPath == null)
         {
             LogExportCancelled("file selection");
             return;
         }
 
-        await _profileService.ExportProfileAsZipAsync(SelectedProfile, gamePath, zipPath,
+        await _profileService.ExportProfileAsZipAsync(profile, gamePath, zipPath,
             includeMods: bundled.Count > 0, includeSettings, bundled);
     }
 

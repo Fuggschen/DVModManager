@@ -2741,6 +2741,7 @@ public partial class MainWindowViewModel : ViewModelBase
         vm.ImportProfileFile = (path, onImportStarted) => ImportProfileFileAsync(path, onImportStarted);
         vm.CreateProfileFromSave = CreateProfileFromSaveAsync;
         vm.RenameProfile = RenameProfileAsync;
+        vm.InstalledMods = AllModInfos;
         var dialog = new DVModManager.Views.ProfileDialog { DataContext = vm };
         await dialog.ShowDialog(GetMainWindow());
 
