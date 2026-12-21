@@ -12,8 +12,13 @@ public class ModRequirementsTests
     [Theory]
     [InlineData("ModA", "ModA", null)]
     [InlineData("ModA-1.2.0", "ModA", "1.2.0")]
-    [InlineData("Mod-Name-2.0", "Mod-Name", "2.0")]
+    [InlineData("Mod-Name-2.0.1", "Mod-Name", "2.0.1")]
     [InlineData("Mod-Name", "Mod-Name", null)]
+    [InlineData("ModA-1.2.0-beta", "ModA", "1.2.0")]
+    [InlineData("Mod-Name-2.0", "Mod-Name-2.0", null)]
+    [InlineData("FPD-4", "FPD-4", null)]
+    [InlineData("DE4-750", "DE4-750", null)]
+    [InlineData("S484-841", "S484-841", null)]
     public void ParseRequirement_SplitsIdAndVersion(string requirement, string expectedId, string? expectedVersion)
     {
         ModRequirements.ParseRequirement(requirement, out var id, out var version);
@@ -145,7 +150,7 @@ public class ModRequirementsTests
     {
         var lib = Mod("CoreLib", "2.1.0");
         var beta = Mod("BetaLib", "0.9.0-beta");
-        var user = Mod("User", requirements: ["corelib-2.0", "BetaLib-1.0.0"]);
+        var user = Mod("User", requirements: ["corelib-2.0.0", "BetaLib-1.0.0"]);
 
         Assert.Empty(ModRequirements.FindUnmet([user, lib, beta], []));
     }
