@@ -841,8 +841,10 @@ public class ModInstallServiceTests : IDisposable
         public Task<string?> GetVersionArchivePathAsync(string modId, string version, string storagePath) =>
             Task.FromResult<string?>(null);
         public Task DeleteVersionAsync(string modId, string version, string storagePath) => Task.CompletedTask;
+        public Task<int> DeletePlaceholderVersionsAsync(string storagePath) => Task.FromResult(0);
         public Task<long> GetCacheSizeAsync(string storagePath) => Task.FromResult(0L);
-        public Task PruneCacheAsync(string storagePath, long maxSizeBytes) => Task.CompletedTask;
+        public Task<VersionCacheOverflow> FindOverflowAsync(string storagePath, long maxSizeBytes, Func<ModVersion, bool> isUsed) =>
+            Task.FromResult(new VersionCacheOverflow(0, []));
     }
 
     [Fact]
@@ -964,7 +966,7 @@ public class ModInstallServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CleanUpDownloadsAsync_DeletesOnlyLeftoverModArchives()
+    public async Task CleanUpLeftoversAsync_DeletesOnlyLeftoverModArchives()
     {
         var storage = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
         var downloads = Path.Combine(storage, "downloads");
@@ -986,9 +988,8 @@ public class ModInstallServiceTests : IDisposable
 
         try
         {
-            var freed = await _service.CleanUpDownloadsAsync(storage);
+            await _service.CleanUpLeftoversAsync(storage);
 
-            Assert.True(freed > 0);
             Assert.Equal(new[]
             {
                 "ModA.zip", "My mods/ModA.zip", "My mods/notes.zip", "mono/mono.zip",
@@ -999,6 +1000,33 @@ public class ModInstallServiceTests : IDisposable
         finally
         {
             TestData.DeleteDirectory(storage);
+        }
+    }
+
+    [Fact]
+    public async Task VersionCacheOverflow_LeavesOutPinnedVersions_AndDeletesOnlyOnRequest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var folder = Path.Combine(root, "mod");
+        WriteMod(folder, "ModA", "1.0");
+        try
+        {
+            foreach (var version in new[] { "1.0", "2.0" })
+                await _versionCache.ArchiveCurrentVersionAsync(
+                    new ModInfo { Id = "ModA", Version = version, FolderPath = folder }, root);
+
+            var overflow = await _service.FindVersionCacheOverflowAsync(root, 0,
+                [new ProfileModEntry { ModId = "moda", Version = "v1.0" }]);
+            Assert.Equal("2.0", Assert.Single(overflow.ToDelete).Version);
+            Assert.NotNull(await _versionCache.GetVersionArchivePathAsync("ModA", "2.0", root));
+
+            Assert.Single(await _service.DeleteCachedVersionsAsync(root, overflow.ToDelete));
+            Assert.Null(await _versionCache.GetVersionArchivePathAsync("ModA", "2.0", root));
+            Assert.NotNull(await _versionCache.GetVersionArchivePathAsync("ModA", "1.0", root));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
         }
     }
 }

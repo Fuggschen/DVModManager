@@ -693,7 +693,7 @@ public partial class MainWindowViewModel : ViewModelBase
             _logger.LogInformation("{Active} active and {Inactive} inactive mod(s), profile {Profile}",
                 ActiveMods.Count, AvailableMods.Count, _settings.Settings.ActiveProfileName);
 
-            _ = _modInstall.CleanUpDownloadsAsync(_settings.Settings.StoragePath);
+            _ = _modInstall.CleanUpLeftoversAsync(_settings.Settings.StoragePath);
 
             if (_settings.Settings.AutoCheckUpdatesOnStartup)
                 _ = CheckUpdatesAsync();
@@ -2151,6 +2151,7 @@ public partial class MainWindowViewModel : ViewModelBase
         finally
         {
             _isApplyingProfile = false;
+            CheckVersionCacheWhenIdle();
         }
     }
 
@@ -2601,6 +2602,106 @@ public partial class MainWindowViewModel : ViewModelBase
                 ? _localization.GetString("status.no_mods_found", modsDir)
                 : _localization.GetString("status.mods_found", mods.Count, active, inactive);
         });
+
+        // Every operation that archives a version ends in a refresh
+        _cacheCheckPending = true;
+        CheckVersionCacheWhenIdle();
+    }
+
+    private bool _cacheCheckPending;
+    private bool _cacheCheckRunning;
+    // "Ignore" lasts until the next start
+    private bool _cacheWarningIgnored;
+    // Set when archiving was just turned off: the next check offers to delete all unused versions
+    private bool _archivingTurnedOff;
+
+    /// <summary>
+    /// Runs a requested check of the version cache limit unless an operation is running; its end
+    /// calls this again. A profile apply checks up front which versions are cached, so none may
+    /// vanish meanwhile.
+    /// </summary>
+    private void CheckVersionCacheWhenIdle()
+    {
+        if (!_cacheCheckPending || _cacheCheckRunning) return;
+        if (_cacheWarningIgnored && !_archivingTurnedOff) return;
+        if (IsBusy || _isApplyingProfile || _isImportingModpack) return;
+        _cacheCheckPending = false;
+        _cacheCheckRunning = true;
+        _ = CheckVersionCacheAsync();
+    }
+
+    private async Task CheckVersionCacheAsync()
+    {
+        try
+        {
+            if (await FindCacheOverflowAsync() == null)
+            {
+                _archivingTurnedOff = false;
+                return;
+            }
+
+            // Operations open their own dialogs after the refresh; don't put the warning on top of them
+            do await Task.Delay(500);
+            while (GetMainWindow().OwnedWindows.Count > 0);
+            if (IsBusy || _isApplyingProfile || _isImportingModpack)
+            {
+                _cacheCheckPending = true;
+                return;
+            }
+
+            // The wait can be long, so look again before listing anything
+            var turnedOff = _archivingTurnedOff;
+            var found = await FindCacheOverflowAsync();
+            _archivingTurnedOff = false;
+            if (found is not { } overflow) return;
+
+            var names = AvailableMods.Concat(ActiveMods)
+                .GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().DisplayName, StringComparer.OrdinalIgnoreCase);
+            if (!await _dialogService.ShowCacheDeletionAsync(overflow,
+                    turnedOff ? null : _settings.Settings.MaxCacheSizeBytes, id => names.GetValueOrDefault(id, id)))
+            {
+                // Also after "Keep", or the limit warning could follow right away
+                _cacheWarningIgnored = true;
+                _logger.LogInformation("Deleting {Count} cached version(s) declined ({Reason})",
+                    overflow.ToDelete.Count, turnedOff ? "archiving turned off" : "over the limit, asked again at the next start");
+                return;
+            }
+
+            var deleted = await _modInstall.DeleteCachedVersionsAsync(_settings.Settings.StoragePath, overflow.ToDelete);
+            var freedMb = deleted.Sum(v => v.ArchiveSizeBytes) / (1024 * 1024);
+            _logger.LogInformation("Deleted {Count} of {Total} cached version(s), {Size} MB freed",
+                deleted.Count, overflow.ToDelete.Count, freedMb);
+            await LoadVersionHistoryForSelectedAsync(SelectedMod);
+            StatusMessage = _localization.GetString("status.cache_pruned", deleted.Count, overflow.ToDelete.Count, freedMb);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Checking the version cache limit failed");
+        }
+        finally
+        {
+            _cacheCheckRunning = false;
+            CheckVersionCacheWhenIdle();
+        }
+    }
+
+    /// <summary>
+    /// The versions over the cache limit, or all unused ones when archiving was just turned off.
+    /// Null when there are none or a profile can't be read.
+    /// </summary>
+    private async Task<VersionCacheOverflow?> FindCacheOverflowAsync()
+    {
+        var pinned = await _profileService.GetPinnedVersionsAsync(_settings.Settings.ProfilesPath);
+        if (pinned == null)
+        {
+            _logger.LogWarning("Version cache limit not checked, a profile can't be read and may need a cached version");
+            return null;
+        }
+
+        var overflow = await _modInstall.FindVersionCacheOverflowAsync(
+            _settings.Settings.StoragePath, _archivingTurnedOff ? 0 : _settings.Settings.MaxCacheSizeBytes, pinned);
+        return overflow.ToDelete.Count > 0 ? overflow : null;
     }
 
     private async Task RefreshProfileListAsync()
@@ -2657,7 +2758,9 @@ public partial class MainWindowViewModel : ViewModelBase
             var previousGamePath = _settings.Settings.GamePath;
             var previousLanguage = _settings.Settings.Language;
             var previousStoragePath = _settings.Settings.StoragePath;
+            var previousArchiving = _settings.Settings.EnableVersionArchiving;
             vm.Apply(_settings.Settings);             // copy UI values → AppSettings
+            _archivingTurnedOff = previousArchiving && !_settings.Settings.EnableVersionArchiving;
 
             // The storage path only switches once its data has been moved there
             var newStoragePath = _settings.Settings.StoragePath;
@@ -2954,6 +3057,7 @@ public partial class MainWindowViewModel : ViewModelBase
         finally
         {
             _isImportingModpack = false;
+            CheckVersionCacheWhenIdle();
         }
     }
 
@@ -3567,6 +3671,8 @@ public partial class MainWindowViewModel : ViewModelBase
             _pendingExternalRefresh = false;
             _ = RefreshModsAsync();
         }
+
+        CheckVersionCacheWhenIdle();
     }
 
     // ── Manager update check ──────────────────────────────────────────────────

@@ -41,6 +41,12 @@ public interface IDialogService
     /// Returns the ids to bundle, or null if the export was cancelled.
     /// </summary>
     Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods);
+    /// <summary>
+    /// Asks whether to delete the listed cached versions, because the cache is over
+    /// <paramref name="maxSizeBytes"/> or, with null, because archiving was turned off.
+    /// <paramref name="displayName"/> gives a mod id's name. Returns true to delete them now.
+    /// </summary>
+    Task<bool> ShowCacheDeletionAsync(VersionCacheOverflow overflow, long? maxSizeBytes, Func<string, string> displayName);
     /// <summary>Asks what to do when an imported profile has the name of an existing one.</summary>
     Task<ImportConflictChoice> ShowImportConflictAsync(string profileName);
     /// <summary>

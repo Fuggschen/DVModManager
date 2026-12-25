@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using DVModManager.Helpers;
 using DVModManager.Models;
 
 namespace DVModManager.Services;
@@ -25,18 +26,17 @@ public class VersionCacheService : IVersionCacheService
 
         // Update the manifest
         var versions = (await GetVersionHistoryAsync(mod.Id, storagePath)).ToList();
-        if (!versions.Any(v => v.Version == mod.Version))
+        // A version archived again counts as new, or pruning would take it for an old one
+        versions.RemoveAll(v => v.Version == mod.Version);
+        versions.Insert(0, new ModVersion
         {
-            versions.Insert(0, new ModVersion
-            {
-                ModId = mod.Id,
-                Version = mod.Version,
-                ArchivePath = archivePath,
-                Source = "modversion.source.cached",
-                ArchivedAt = DateTime.UtcNow,
-                ArchiveSizeBytes = new FileInfo(archivePath).Length
-            });
-        }
+            ModId = mod.Id,
+            Version = mod.Version,
+            ArchivePath = archivePath,
+            Source = "modversion.source.cached",
+            ArchivedAt = DateTime.UtcNow,
+            ArchiveSizeBytes = new FileInfo(archivePath).Length
+        });
 
         await SaveManifestAsync(mod.Id, modVersionDir, versions);
     }
@@ -85,6 +85,46 @@ public class VersionCacheService : IVersionCacheService
         await SaveManifestAsync(modId, manifestDir, versions);
     }
 
+    public async Task<int> DeletePlaceholderVersionsAsync(string storagePath)
+    {
+        var versionsDir = Path.Combine(storagePath, "versions");
+        if (!Directory.Exists(versionsDir)) return 0;
+
+        var deleted = 0;
+        foreach (var modDir in Directory.GetDirectories(versionsDir))
+        {
+            var modDirName = Path.GetFileName(modDir);
+            foreach (var version in await GetVersionHistoryAsync(modDirName, storagePath))
+            {
+                if (!HoldsOnlyPlaceholder(ResolveArchivePath(version, modDirName, storagePath))) continue;
+                try
+                {
+                    await DeleteVersionAsync(modDirName, version.Version, storagePath);
+                    deleted++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // In use; the next start tries again
+                }
+            }
+        }
+        return deleted;
+    }
+
+    private static bool HoldsOnlyPlaceholder(string archivePath)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            return archive.Entries.Count == 1
+                && archive.Entries[0].FullName.Equals(ModPlaceholder.FileName, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public Task<long> GetCacheSizeAsync(string storagePath)
     {
         var versionsDir = Path.Combine(storagePath, "versions");
@@ -95,30 +135,37 @@ public class VersionCacheService : IVersionCacheService
         return Task.FromResult(size);
     }
 
-    public async Task PruneCacheAsync(string storagePath, long maxSizeBytes)
+    public async Task<VersionCacheOverflow> FindOverflowAsync(
+        string storagePath, long maxSizeBytes, Func<ModVersion, bool> isUsed)
     {
         var versionsDir = Path.Combine(storagePath, "versions");
-        if (!Directory.Exists(versionsDir)) return;
+        if (!Directory.Exists(versionsDir)) return new VersionCacheOverflow(0, []);
 
-        // Collect all version entries across all mods, sorted oldest first
-        var allVersions = new List<(string ModId, ModVersion Version, string ManifestDir)>();
+        var unused = new List<ModVersion>();
         foreach (var modDir in Directory.GetDirectories(versionsDir))
         {
-            var modId = Path.GetFileName(modDir);
-            var versions = (await GetVersionHistoryAsync(modId, storagePath)).ToList();
-            foreach (var v in versions)
-                allVersions.Add((modId, v, modDir));
+            var modDirName = Path.GetFileName(modDir);
+            foreach (var version in await GetVersionHistoryAsync(modDirName, storagePath))
+            {
+                var archive = new FileInfo(ResolveArchivePath(version, modDirName, storagePath));
+                if (!archive.Exists || isUsed(version)) continue;
+
+                // The manifest's size can be outdated
+                version.ArchiveSizeBytes = archive.Length;
+                unused.Add(version);
+            }
         }
 
-        allVersions.Sort((a, b) => a.Version.ArchivedAt.CompareTo(b.Version.ArchivedAt));
-
-        long totalSize = allVersions.Sum(x => x.Version.ArchiveSizeBytes);
-        foreach (var (modId, version, _) in allVersions)
+        var unusedBytes = unused.Sum(v => v.ArchiveSizeBytes);
+        var remaining = unusedBytes;
+        var toDelete = new List<ModVersion>();
+        foreach (var version in unused.OrderBy(v => v.ArchivedAt))
         {
-            if (totalSize <= maxSizeBytes) break;
-            totalSize -= version.ArchiveSizeBytes;
-            await DeleteVersionAsync(modId, version.Version, storagePath);
+            if (remaining <= maxSizeBytes) break;
+            remaining -= version.ArchiveSizeBytes;
+            toDelete.Add(version);
         }
+        return new VersionCacheOverflow(unusedBytes, toDelete);
     }
 
     /// <summary>Characters invalid in file names on either Windows or Unix (M3).</summary>

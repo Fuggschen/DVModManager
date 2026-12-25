@@ -340,8 +340,21 @@ public class ModInstallService : IModInstallService
 
     // ── Leftover downloads ────────────────────────────────────────────────────
 
-    public Task<long> CleanUpDownloadsAsync(string storagePath, CancellationToken ct = default) =>
-        Task.Run(() => LockedAsync(() => CleanUpDownloadsCoreAsync(storagePath, ct)), ct);
+    public Task CleanUpLeftoversAsync(string storagePath, CancellationToken ct = default) =>
+        Task.Run(() => LockedAsync(async () =>
+        {
+            try
+            {
+                var placeholders = await _versionCache.DeletePlaceholderVersionsAsync(storagePath);
+                if (placeholders > 0)
+                    _logger.LogInformation("Deleted {Count} cached version(s) that held only a placeholder", placeholders);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Cleaning up cached placeholders failed");
+            }
+            return await CleanUpDownloadsCoreAsync(storagePath, ct);
+        }), ct);
 
     private async Task<long> CleanUpDownloadsCoreAsync(string storagePath, CancellationToken ct)
     {
@@ -395,6 +408,39 @@ public class ModInstallService : IModInstallService
                 count, freed / (1024 * 1024));
         return freed;
     }
+
+    // ── Version cache limit ───────────────────────────────────────────────────
+
+    public Task<VersionCacheOverflow> FindVersionCacheOverflowAsync(
+        string storagePath, long maxSizeBytes, IReadOnlyList<ProfileModEntry> pinned) =>
+        Task.Run(() => LockedAsync(() =>
+        {
+            var pins = pinned.ToLookup(p => p.ModId, p => p.Version, StringComparer.OrdinalIgnoreCase);
+            return _versionCache.FindOverflowAsync(storagePath, maxSizeBytes,
+                v => pins[v.ModId].Any(version => VersionMatcher.Matches(version, v.Version)));
+        }));
+
+    public Task<IReadOnlyList<ModVersion>> DeleteCachedVersionsAsync(
+        string storagePath, IReadOnlyList<ModVersion> versions) =>
+        Task.Run(() => LockedAsync<IReadOnlyList<ModVersion>>(async () =>
+        {
+            var deleted = new List<ModVersion>();
+            foreach (var version in versions)
+            {
+                try
+                {
+                    await _versionCache.DeleteVersionAsync(version.ModId, version.Version, storagePath);
+                    deleted.Add(version);
+                    _logger.LogInformation("Deleted cached version {Id} v{Version}",
+                        version.ModId, version.Version);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not delete cached version {Id} v{Version}", version.ModId, version.Version);
+                }
+            }
+            return deleted;
+        }));
 
     private void DeleteDownload(string? path)
     {

@@ -34,7 +34,15 @@ public interface IModInstallService
     Task<bool> RepairLegacyConflictFoldersAsync(string gamePath);
     /// <summary>
     /// Deletes mod archives that earlier versions or interrupted downloads left in the downloads
-    /// folder. The UMM and Mono caches and unknown files stay. Returns the number of bytes freed.
+    /// folder, and cached versions that hold only a placeholder. The UMM and Mono caches and
+    /// unknown files stay.
     /// </summary>
-    Task<long> CleanUpDownloadsAsync(string storagePath, CancellationToken ct = default);
+    Task CleanUpLeftoversAsync(string storagePath, CancellationToken ct = default);
+    /// <summary>
+    /// The cached versions to delete so those not in <paramref name="pinned"/> fit into
+    /// <paramref name="maxSizeBytes"/>. Deletes nothing.
+    /// </summary>
+    Task<VersionCacheOverflow> FindVersionCacheOverflowAsync(string storagePath, long maxSizeBytes, IReadOnlyList<ProfileModEntry> pinned);
+    /// <summary>Deletes the given cached versions. Returns the ones that were deleted.</summary>
+    Task<IReadOnlyList<ModVersion>> DeleteCachedVersionsAsync(string storagePath, IReadOnlyList<ModVersion> versions);
 }

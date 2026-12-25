@@ -555,6 +555,117 @@ public class DialogService : IDialogService
         return result;
     }
 
+    public async Task<bool> ShowCacheDeletionAsync(
+        VersionCacheOverflow overflow, long? maxSizeBytes, Func<string, string> displayName)
+    {
+        var owner = GetDialogOwner();
+        if (owner == null) return false;
+
+        var tcs = new TaskCompletionSource<bool>();
+        var hintBrush = new SolidColorBrush(Color.Parse("#a6adc8"));
+
+        var list = new StackPanel { Spacing = 6 };
+        foreach (var version in overflow.ToDelete)
+        {
+            list.Children.Add(new StackPanel
+            {
+                Spacing = 1,
+                Margin = new Avalonia.Thickness(8, 0, 0, 0),
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = $"{displayName(version.ModId)}  v{version.Version}",
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    new TextBlock
+                    {
+                        Text = _loc.GetString("cache_limit.entry",
+                            FormatSize(version.ArchiveSizeBytes), version.ArchivedAt.ToLocalTime().ToString("d")),
+                        Foreground = hintBrush,
+                        FontSize = 11
+                    }
+                }
+            });
+        }
+
+        var message = new StackPanel
+        {
+            Spacing = 10,
+            Margin = new Avalonia.Thickness(0, 0, 0, 12),
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = maxSizeBytes is { } limit
+                        ? _loc.GetString("cache_limit.message", FormatSize(overflow.UnusedBytes), FormatSize(limit))
+                        : _loc.GetString("cache_off.message", FormatSize(overflow.UnusedBytes)),
+                    TextWrapping = TextWrapping.Wrap
+                },
+                new TextBlock
+                {
+                    Text = _loc.GetString(maxSizeBytes == null ? "cache_off.consequence" : "cache_limit.consequence", overflow.ToDelete.Count,
+                        FormatSize(overflow.ToDelete.Sum(v => v.ArchiveSizeBytes))),
+                    TextWrapping = TextWrapping.Wrap
+                },
+                new TextBlock
+                {
+                    Text = _loc.GetString(maxSizeBytes == null ? "cache_off.hint" : "cache_limit.hint"),
+                    Foreground = hintBrush,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }
+        };
+
+        // No default button: Enter must not delete anything by accident
+        var deleteBtn = new Button { Content = _loc.GetString("cache_limit.delete"), Padding = new Avalonia.Thickness(16, 6) };
+        var ignoreBtn = new Button { Content = _loc.GetString(maxSizeBytes == null ? "cache_off.keep" : "cache_limit.ignore"), Padding = new Avalonia.Thickness(16, 6), IsCancel = true };
+        deleteBtn.Click += (_, _) => tcs.TrySetResult(true);
+        ignoreBtn.Click += (_, _) => tcs.TrySetResult(false);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Spacing = 12,
+            Margin = new Avalonia.Thickness(0, 16, 0, 0),
+            Children = { deleteBtn, ignoreBtn }
+        };
+
+        // Message and buttons stay in view while a long list scrolls between them.
+        var content = new DockPanel { Margin = new Avalonia.Thickness(20) };
+        DockPanel.SetDock(message, Avalonia.Controls.Dock.Top);
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Bottom);
+        content.Children.Add(message);
+        content.Children.Add(buttons);
+        content.Children.Add(new ScrollViewer { Content = list });
+
+        var dialog = new Window
+        {
+            Title = _loc.GetString(maxSizeBytes == null ? "cache_off.title" : "cache_limit.title"),
+            Width = 480,
+            MaxHeight = 640,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = content
+        };
+
+        dialog.Closing += (_, _) => tcs.TrySetResult(false);
+        _ = dialog.ShowDialog(owner);
+        var result = await tcs.Task;
+        if (dialog.IsVisible) dialog.Close();
+        return result;
+    }
+
+    private static string FormatSize(long bytes)
+    {
+        var mb = bytes / (1024.0 * 1024);
+        if (mb < 1) return $"{Math.Max(1, bytes / 1024)} KB";
+        return mb >= 1024 ? $"{mb / 1024:0.##} GB" : $"{mb:0.#} MB";
+    }
+
     public async Task<ImportConflictChoice> ShowImportConflictAsync(string profileName)
     {
         var owner = GetDialogOwner();

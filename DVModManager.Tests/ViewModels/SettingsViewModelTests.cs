@@ -45,6 +45,7 @@ public class SettingsViewModelTests : IDisposable
         public Task<string?> OpenFileAsync(string title, string filterName, string[] extensions) => Task.FromResult(FileToOpen);
         public Task<IReadOnlyList<string>> OpenFilesAsync(string title, string filterName, string[] extensions) => Task.FromResult<IReadOnlyList<string>>([]);
         public Task<string?> SaveFileAsync(string title, string filterName, string[] extensions, string? defaultFileName = null) => Task.FromResult<string?>(null);
+        public Task<bool> ShowCacheDeletionAsync(VersionCacheOverflow overflow, long? maxSizeBytes, Func<string, string> displayName) => Task.FromResult(false);
         public Task<ExportChoice> ShowExportOptionsAsync(string title, bool showMultiplayerOptions) => Task.FromResult(new ExportChoice(ExportOption.Json, false));
         public Task<IReadOnlySet<string>?> ShowSettingsOverwriteAsync(IReadOnlyList<(string ModId, string DisplayName)> mods) => Task.FromResult<IReadOnlySet<string>?>(null);
         public Task<IReadOnlySet<string>?> ShowZipModSelectionAsync(IReadOnlyList<ZipExportCandidate> mods) => Task.FromResult<IReadOnlySet<string>?>(null);

@@ -15,7 +15,7 @@ public class AppSettings : PublicSettings
 
     public bool EnableVersionArchiving { get; set; } = true;
 
-    /// <summary>Maximum combined size of all version archives before pruning. Default 5 GB.</summary>
+    /// <summary>Maximum combined size of the version archives no profile uses. Default 5 GB.</summary>
     public long MaxCacheSizeBytes { get; set; } = 5L * 1024 * 1024 * 1024;
 
     /// <summary>

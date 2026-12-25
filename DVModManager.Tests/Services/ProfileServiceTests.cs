@@ -1028,4 +1028,26 @@ public class ProfileServiceTests
         Assert.Equal("Default", ProfileService.FindByFileName(profiles, "default")?.Name);
         Assert.Null(ProfileService.FindByFileName(profiles, "Freight"));
     }
+
+    [Fact]
+    public async Task GetPinnedVersionsAsync_IsNull_WhenAProfileCannotBeRead()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "Profiles_" + Guid.NewGuid());
+        try
+        {
+            await _service.SaveProfileAsync(new ModProfile
+            {
+                Name = "A",
+                Mods = [new ProfileModEntry { ModId = "Mod1", Version = "1.0" }, new ProfileModEntry { ModId = "Mod2" }]
+            }, dir);
+            Assert.Equal("Mod1", Assert.Single((await _service.GetPinnedVersionsAsync(dir))!).ModId);
+
+            File.WriteAllText(Path.Combine(dir, "Broken.json"), "{");
+            Assert.Null(await _service.GetPinnedVersionsAsync(dir));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(dir);
+        }
+    }
 }

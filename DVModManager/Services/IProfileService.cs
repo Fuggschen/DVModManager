@@ -6,6 +6,11 @@ public interface IProfileService
 {
     Task<IReadOnlyList<ModProfile>> GetProfilesAsync(string profilesPath);
     Task<ModProfile?> GetProfileAsync(string name, string profilesPath);
+    /// <summary>
+    /// The mod versions the saved profiles pin, or null when a profile can't be read and the
+    /// list would be incomplete.
+    /// </summary>
+    Task<IReadOnlyList<ProfileModEntry>?> GetPinnedVersionsAsync(string profilesPath);
     Task SaveProfileAsync(ModProfile profile, string profilesPath);
     Task DeleteProfileAsync(string name, string profilesPath);
     /// <summary>

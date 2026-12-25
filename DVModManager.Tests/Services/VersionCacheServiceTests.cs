@@ -117,7 +117,7 @@ public class VersionCacheServiceTests
     }
 
     [Fact]
-    public async Task GetCacheSizeAsync_And_PruneCacheAsync_WorkCorrectly()
+    public async Task GetCacheSizeAsync_And_FindOverflowAsync_WorkCorrectly()
     {
         var tempStorage = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
         var tempModDir = Path.Combine(Path.GetTempPath(), "ModDir_" + Guid.NewGuid());
@@ -135,8 +135,11 @@ public class VersionCacheServiceTests
             var size = await _service.GetCacheSizeAsync(tempStorage);
             Assert.True(size > 0);
 
-            // Prune to 0 bytes max size -> should remove files
-            await _service.PruneCacheAsync(tempStorage, 0);
+            var overflow = await _service.FindOverflowAsync(tempStorage, 0, _ => false);
+            Assert.Equal(size, overflow.UnusedBytes);
+            Assert.Equal(2, overflow.ToDelete.Count);
+            foreach (var version in overflow.ToDelete)
+                await _service.DeleteVersionAsync(version.ModId, version.Version, tempStorage);
 
             var sizeAfter = await _service.GetCacheSizeAsync(tempStorage);
             Assert.Equal(0, sizeAfter);
@@ -145,6 +148,91 @@ public class VersionCacheServiceTests
         {
             if (Directory.Exists(tempStorage)) Directory.Delete(tempStorage, true);
             if (Directory.Exists(tempModDir)) Directory.Delete(tempModDir, true);
+        }
+    }
+
+    private async Task ArchiveAsync(string root, string id, params string[] versions)
+    {
+        var folder = Path.Combine(root, "mod");
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Combine(folder, "data.bin"), new byte[1000]);
+        foreach (var version in versions)
+        {
+            await _service.ArchiveCurrentVersionAsync(
+                new ModInfo { Id = id, Version = version, FolderPath = folder }, root);
+            await Task.Delay(20); // Distinct archive dates
+        }
+    }
+
+    private async Task<string[]> VersionsAsync(string root, string id) =>
+        (await _service.GetVersionHistoryAsync(id, root)).Select(v => v.Version).ToArray();
+
+    [Fact]
+    public async Task FindOverflowAsync_LeavesOutUsedVersions_AndCountsOnlyUnusedOnes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        try
+        {
+            await ArchiveAsync(root, "Mod A", "1.0", "2.0", "3.0");
+            var one = await _service.GetCacheSizeAsync(root) / 3;
+
+            // Two unused versions fit, although all three together are over the limit
+            Assert.Empty((await _service.FindOverflowAsync(root, one * 2, v => v.Version == "1.0")).ToDelete);
+
+            var overflow = await _service.FindOverflowAsync(root, one, v => v.Version == "1.0");
+            Assert.Equal("2.0", Assert.Single(overflow.ToDelete).Version);
+            Assert.Equal(["3.0", "2.0", "1.0"], await VersionsAsync(root, "Mod A"));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task ArchivingAVersionAgain_MakesItTheNewest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        try
+        {
+            await ArchiveAsync(root, "ModA", "1.0", "2.0", "1.0");
+            Assert.Equal(["1.0", "2.0"], await VersionsAsync(root, "ModA"));
+
+            var one = await _service.GetCacheSizeAsync(root) / 2;
+            var overflow = await _service.FindOverflowAsync(root, one, _ => false);
+            Assert.Equal("2.0", Assert.Single(overflow.ToDelete).Version);
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task DeletePlaceholderVersionsAsync_DeletesOnlyArchivesWithoutModFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var stub = Path.Combine(root, "stub");
+        var mod = Path.Combine(root, "real");
+        Directory.CreateDirectory(stub);
+        Directory.CreateDirectory(mod);
+        File.WriteAllText(Path.Combine(stub, "placeholder.json"), "{}");
+        File.WriteAllText(Path.Combine(mod, "placeholder.json"), "{}");
+        File.WriteAllText(Path.Combine(mod, "Info.json"), "{}");
+        try
+        {
+            await _service.ArchiveCurrentVersionAsync(new ModInfo { Id = "Mod A", Version = "0.0.0", FolderPath = stub }, root);
+            await _service.ArchiveCurrentVersionAsync(new ModInfo { Id = "Mod A", Version = "1.0", FolderPath = mod }, root);
+
+            Assert.Equal(1, await _service.DeletePlaceholderVersionsAsync(root));
+
+            Assert.Equal(["1.0"], await VersionsAsync(root, "Mod A"));
+            Assert.NotNull(await _service.GetVersionArchivePathAsync("Mod A", "1.0", root));
+            Assert.Single(Directory.GetFiles(Path.Combine(root, "versions"), "*.zip", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
         }
     }
 }

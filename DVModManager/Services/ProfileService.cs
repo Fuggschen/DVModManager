@@ -41,6 +41,17 @@ public class ProfileService : IProfileService
         return profiles.OrderBy(p => p.Name).ToList();
     }
 
+    public async Task<IReadOnlyList<ProfileModEntry>?> GetPinnedVersionsAsync(string profilesPath)
+    {
+        if (!Directory.Exists(profilesPath)) return [];
+
+        var files = Directory.GetFiles(profilesPath, "*.json").Length;
+        var profiles = await GetProfilesAsync(profilesPath);
+        if (profiles.Count < files) return null;
+
+        return profiles.SelectMany(p => p.Mods).Where(m => !string.IsNullOrWhiteSpace(m.Version)).ToList();
+    }
+
     public async Task<ModProfile?> GetProfileAsync(string name, string profilesPath)
     {
         var filePath = GetProfileFilePath(name, profilesPath);
