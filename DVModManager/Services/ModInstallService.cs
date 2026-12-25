@@ -30,6 +30,11 @@ public class ModInstallService : IModInstallService
 
     private bool ShouldArchive => _settings.Settings.EnableVersionArchiving;
 
+    private const string ProfileImportsFolder = "profile_imports";
+
+    // Profile downloads run outside the folder lock, so a newer file may still be in use.
+    private static readonly DateTime ProcessStartUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime();
+
     // One operation at a time touches Mods/ and Mods.inactive/. Public methods take it;
     // the private cores they share never do, so nesting cannot deadlock.
     private readonly SemaphoreSlim _folderLock = new(1, 1);
@@ -221,7 +226,6 @@ public class ModInstallService : IModInstallService
                 var modInfo = await InstallStagedModAsync(entry, gamePath, storagePath, activate, ct);
                 if (modInfo == null) continue;
 
-                CacheArchive(archivePath, storagePath, modInfo.Id);
                 installed.Add(modInfo);
             }
             return installed;
@@ -334,20 +338,69 @@ public class ModInstallService : IModInstallService
         }
     }
 
-    /// <summary>Copies the source archive to the downloads cache of a mod (non-fatal).</summary>
-    private void CacheArchive(string archivePath, string storagePath, string modId)
+    // ── Leftover downloads ────────────────────────────────────────────────────
+
+    public Task<long> CleanUpDownloadsAsync(string storagePath, CancellationToken ct = default) =>
+        Task.Run(() => LockedAsync(() => CleanUpDownloadsCoreAsync(storagePath, ct)), ct);
+
+    private async Task<long> CleanUpDownloadsCoreAsync(string storagePath, CancellationToken ct)
     {
+        long freed = 0;
+        var count = 0;
         try
         {
-            var downloadsDir = Path.Combine(storagePath, "downloads", modId);
-            Directory.CreateDirectory(downloadsDir);
-            var destArchive = Path.Combine(downloadsDir, Path.GetFileName(archivePath));
-            if (!File.Exists(destArchive)) File.Copy(archivePath, destArchive);
+            var root = new DirectoryInfo(Path.Combine(storagePath, "downloads"));
+            if (!root.Exists) return 0;
+
+            foreach (var dir in root.GetDirectories())
+            {
+                // Caches of UmmPayloadService and MonoRuntimeService
+                if (dir.Name.Equals("umm", StringComparison.OrdinalIgnoreCase)
+                    || dir.Name.Equals("mono", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var isImports = dir.Name.Equals(ProfileImportsFolder, StringComparison.OrdinalIgnoreCase);
+                try
+                {
+                    foreach (var zip in dir.GetFiles("*.zip"))
+                    {
+                        // The storage folder is the user's choice, so "downloads" can be their own
+                        // Downloads folder. Only delete what this class is known to have written.
+                        var isLeftover = isImports
+                            ? Guid.TryParse(Path.GetFileNameWithoutExtension(zip.Name), out _)
+                              && zip.LastWriteTimeUtc < ProcessStartUtc
+                            : (await ReadModIdsFromZipAsync(zip.FullName, ct))
+                                .Contains(dir.Name, StringComparer.OrdinalIgnoreCase);
+                        if (!isLeftover) continue;
+
+                        var size = zip.Length;
+                        zip.Delete();
+                        freed += size;
+                        count++;
+                    }
+                    if (!dir.EnumerateFileSystemInfos().Any()) dir.Delete();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not clean up {Folder}", dir.FullName);
+                }
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Caching archive {Archive} for {Id} failed (non-fatal)", archivePath, modId);
+            _logger.LogWarning(ex, "Cleaning up leftover downloads failed");
         }
+
+        if (count > 0)
+            _logger.LogInformation("Deleted {Count} leftover mod archive(s) from downloads, {Size} MB freed",
+                count, freed / (1024 * 1024));
+        return freed;
+    }
+
+    private void DeleteDownload(string? path)
+    {
+        if (path == null) return;
+        try { File.Delete(path); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Could not delete the download {Path}", path); }
     }
 
     // ── Install from folder ─────────────────────────────────────────────────────────────
@@ -634,12 +687,14 @@ public class ModInstallService : IModInstallService
             return false;
         }
 
+        string? downloadedZip = null;
         try
         {
             // 1. Download the new zip first — before touching anything on disk
             var downloadDir = Path.Combine(storagePath, "downloads", mod.Id);
             Directory.CreateDirectory(downloadDir);
             var downloadPath = Path.Combine(downloadDir, $"{update.LatestVersion}.zip");
+            downloadedZip = downloadPath;
 
             var http = _httpFactory.CreateClient("github");
             using var response = await http.GetAsync(
@@ -668,7 +723,6 @@ public class ModInstallService : IModInstallService
             {
                 _logger.LogError(
                     "Update aborted for {Id}: could not find Info.json in the downloaded zip", mod.Id);
-                File.Delete(downloadPath);
                 return false;
             }
             if (!zipModIds.Contains(mod.Id, StringComparer.OrdinalIgnoreCase))
@@ -676,7 +730,6 @@ public class ModInstallService : IModInstallService
                 _logger.LogError(
                     "Update aborted for {Id}: zip contains mod(s) '{ZipIds}' — mod ID mismatch",
                     mod.Id, string.Join(", ", zipModIds));
-                File.Delete(downloadPath);
                 return false;
             }
 
@@ -718,7 +771,6 @@ public class ModInstallService : IModInstallService
                     "Update aborted for {Id}: requested v{Required} but the downloaded zip contains v{Actual}",
                     mod.Id, requiredVersion, target.Info.Version);
                 TryDeleteDirectory(stagingDir);
-                try { File.Delete(downloadPath); } catch { /* best-effort */ }
                 return false;
             }
             var stagedRoot = target.Root;
@@ -800,9 +852,6 @@ public class ModInstallService : IModInstallService
                 TryDeleteDirectory(stagingDir);
             }
 
-            // 5. Clean up downloaded zip after successful install
-            try { File.Delete(downloadPath); } catch { /* best-effort */ }
-
             _logger.LogInformation("Updated {Id} from v{FromVersion} to v{Version}", mod.Id, mod.Version, target.Info.Version);
             return true;
         }
@@ -810,6 +859,10 @@ public class ModInstallService : IModInstallService
         {
             _logger.LogError(ex, "Update failed for {Id}", mod.Id);
             return false;
+        }
+        finally
+        {
+            DeleteDownload(downloadedZip);
         }
     }
 
@@ -820,11 +873,13 @@ public class ModInstallService : IModInstallService
         IProgress<double>? progress = null, string? expectedModId = null, string? requiredVersion = null,
         CancellationToken ct = default)
     {
+        string? downloadedZip = null;
         try
         {
-            var downloadDir = Path.Combine(storagePath, "downloads", "profile_imports");
+            var downloadDir = Path.Combine(storagePath, "downloads", ProfileImportsFolder);
             Directory.CreateDirectory(downloadDir);
             var downloadPath = Path.Combine(downloadDir, $"{Guid.NewGuid()}.zip");
+            downloadedZip = downloadPath;
 
             var http = _httpFactory.CreateClient("github");
             using var response = await http.GetAsync(
@@ -848,18 +903,18 @@ public class ModInstallService : IModInstallService
             }
 
             // Only the install takes the folder lock; the download above leaves the mod folders alone.
-            var result = await LockedAsync(() => InstallFromArchiveCoreAsync(
+            return await LockedAsync(() => InstallFromArchiveCoreAsync(
                 downloadPath, gamePath, storagePath, activate: false, confirmMultiple: null,
                 expectedModId, requiredVersion, ct));
-
-            try { File.Delete(downloadPath); } catch { /* best-effort cleanup */ }
-
-            return result;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "DownloadAndInstall failed for URL {Url}", downloadUrl);
             return [];
+        }
+        finally
+        {
+            DeleteDownload(downloadedZip);
         }
     }
 

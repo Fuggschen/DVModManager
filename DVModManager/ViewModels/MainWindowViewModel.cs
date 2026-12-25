@@ -693,6 +693,8 @@ public partial class MainWindowViewModel : ViewModelBase
             _logger.LogInformation("{Active} active and {Inactive} inactive mod(s), profile {Profile}",
                 ActiveMods.Count, AvailableMods.Count, _settings.Settings.ActiveProfileName);
 
+            _ = _modInstall.CleanUpDownloadsAsync(_settings.Settings.StoragePath);
+
             if (_settings.Settings.AutoCheckUpdatesOnStartup)
                 _ = CheckUpdatesAsync();
 

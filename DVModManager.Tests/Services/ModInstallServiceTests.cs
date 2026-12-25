@@ -886,4 +886,119 @@ public class ModInstallServiceTests : IDisposable
             TestData.DeleteDirectory(storagePath);
         }
     }
+
+    private static void WriteModZip(string zipPath, params string[] modIds)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
+        using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+        foreach (var id in modIds)
+        {
+            using var writer = new StreamWriter(archive.CreateEntry($"{id}/Info.json").Open());
+            writer.Write($$"""{"Id":"{{id}}","Version":"1.0.0"}""");
+        }
+    }
+
+    private static string[] FilesIn(string storagePath)
+    {
+        var downloads = Path.Combine(storagePath, "downloads");
+        return Directory.Exists(downloads)
+            ? Directory.GetFiles(downloads, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(downloads, f).Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray()
+            : [];
+    }
+
+    [Fact]
+    public async Task InstallFromArchiveAsync_ModpackZip_IsNotCopiedIntoDownloads()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Pack_" + Guid.NewGuid());
+        var zip = Path.Combine(root, "pack.zip");
+        var storage = Path.Combine(root, "storage");
+        WriteModZip(zip, "ModA", "ModB", "ModC");
+
+        try
+        {
+            var installed = await _service.InstallFromArchiveAsync(zip, Path.Combine(root, "game"), storage);
+
+            Assert.Equal(3, installed.Count);
+            Assert.True(File.Exists(zip));
+            Assert.Empty(FilesIn(storage));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Downloads_AreDeleted_WhetherOrNotTheInstallWorks(bool validZip)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Download_" + Guid.NewGuid());
+        var storage = Path.Combine(root, "storage");
+        var game = Path.Combine(root, "game");
+        var zip = Path.Combine(root, "mod.zip");
+        WriteModZip(zip, "ModA");
+        var service = new ModInstallService(_versionCache, _settingsService,
+            new StubHttpClientFactory(new StubHttpMessageHandler(validZip ? File.ReadAllBytes(zip) : [1, 2, 3])),
+            NullLogger<ModInstallService>.Instance);
+
+        try
+        {
+            var installed = await service.DownloadAndInstallFromUrlAsync("https://example.test/mod.zip", game, storage);
+            Assert.Equal(validZip ? 1 : 0, installed.Count);
+
+            var folder = Path.Combine(game, "Mods.inactive", "ModA");
+            Directory.CreateDirectory(folder);
+            var updated = await service.UpdateModAsync(new ModInfo { Id = "ModA", Version = "0.9.0", FolderPath = folder },
+                new ModUpdateInfo { ModId = "ModA", LatestVersion = "1.0.0", DownloadUrl = "https://example.test/mod.zip" },
+                game, storage);
+            Assert.Equal(validZip, updated);
+
+            Assert.Empty(FilesIn(storage));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task CleanUpDownloadsAsync_DeletesOnlyLeftoverModArchives()
+    {
+        var storage = Path.Combine(Path.GetTempPath(), "Storage_" + Guid.NewGuid());
+        var downloads = Path.Combine(storage, "downloads");
+        WriteModZip(Path.Combine(downloads, "ModA", "pack.zip"), "ModA", "ModB");
+        WriteModZip(Path.Combine(downloads, "ModB", "pack.zip"), "ModA", "ModB");
+        WriteModZip(Path.Combine(downloads, "umm", "umm.zip"), "umm");
+        WriteModZip(Path.Combine(downloads, "mono", "mono.zip"), "mono");
+        // What a user's own Downloads folder could hold
+        WriteModZip(Path.Combine(downloads, "ModA.zip"), "ModA");
+        WriteModZip(Path.Combine(downloads, "My mods", "ModA.zip"), "ModA");
+        File.WriteAllText(Path.Combine(downloads, "My mods", "notes.zip"), "not a zip");
+
+        var stale = Path.Combine(downloads, "profile_imports", $"{Guid.NewGuid()}.zip");
+        var running = Path.Combine(downloads, "profile_imports", $"{Guid.NewGuid()}.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllText(stale, "half a download");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-1));
+        File.WriteAllText(running, "half a download");
+
+        try
+        {
+            var freed = await _service.CleanUpDownloadsAsync(storage);
+
+            Assert.True(freed > 0);
+            Assert.Equal(new[]
+            {
+                "ModA.zip", "My mods/ModA.zip", "My mods/notes.zip", "mono/mono.zip",
+                $"profile_imports/{Path.GetFileName(running)}", "umm/umm.zip"
+            }, FilesIn(storage));
+            Assert.False(Directory.Exists(Path.Combine(downloads, "ModA")));
+        }
+        finally
+        {
+            TestData.DeleteDirectory(storage);
+        }
+    }
 }

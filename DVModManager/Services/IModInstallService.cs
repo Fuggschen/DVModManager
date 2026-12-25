@@ -32,4 +32,9 @@ public interface IModInstallService
     /// because another operation is running.
     /// </summary>
     Task<bool> RepairLegacyConflictFoldersAsync(string gamePath);
+    /// <summary>
+    /// Deletes mod archives that earlier versions or interrupted downloads left in the downloads
+    /// folder. The UMM and Mono caches and unknown files stay. Returns the number of bytes freed.
+    /// </summary>
+    Task<long> CleanUpDownloadsAsync(string storagePath, CancellationToken ct = default);
 }
